@@ -1,0 +1,6 @@
+{
+  "name": "Swerveline",
+  "description": "A fast-paced 3D arcade time-trial racing game with procedural seeded tracks, drifting physics, ghost racing, and Fast Backward Frenzy Mode.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
