@@ -45,36 +45,42 @@ export function TouchControls({ onInputChange }: TouchControlsProps) {
 
   return (
     <div
-      className="fixed inset-x-0 bottom-20 z-20 px-4 flex items-end justify-between pointer-events-none select-none"
+      className="fixed inset-0 z-20 pointer-events-none select-none"
       data-testid="touch-controls"
     >
-      {/* Left Cluster: Steering */}
-      <div className="flex items-center gap-3 pointer-events-auto">
+      {/* Bottom-Left Cluster: Large Steering Controls */}
+      <div className="fixed left-3 bottom-4 sm:left-5 sm:bottom-6 flex items-center gap-2 sm:gap-3 pointer-events-auto">
         <button
           type="button"
           aria-label="Steer Left"
           {...bindTouch('left')}
-          className="w-16 h-16 rounded-xl bg-slate-950/82 active:bg-amber-500 active:text-slate-950 border border-slate-600/80 text-slate-100 flex items-center justify-center shadow-lg touch-none"
+          className="w-[88px] h-[92px] sm:w-28 sm:h-28 rounded-2xl bg-slate-950/84 active:bg-amber-500 active:text-slate-950 active:scale-95 border-2 border-slate-600/85 text-slate-100 flex flex-col items-center justify-center gap-0.5 shadow-xl touch-none transition-transform"
         >
-          <ArrowLeft className="w-7 h-7" />
+          <ArrowLeft className="w-10 h-10 sm:w-12 sm:h-12" />
+          <span className="text-[10px] sm:text-xs font-display font-bold tracking-wider opacity-75">
+            LEFT
+          </span>
         </button>
         <button
           type="button"
           aria-label="Steer Right"
           {...bindTouch('right')}
-          className="w-16 h-16 rounded-xl bg-slate-950/82 active:bg-amber-500 active:text-slate-950 border border-slate-600/80 text-slate-100 flex items-center justify-center shadow-lg touch-none"
+          className="w-[88px] h-[92px] sm:w-28 sm:h-28 rounded-2xl bg-slate-950/84 active:bg-amber-500 active:text-slate-950 active:scale-95 border-2 border-slate-600/85 text-slate-100 flex flex-col items-center justify-center gap-0.5 shadow-xl touch-none transition-transform"
         >
-          <ArrowRight className="w-7 h-7" />
+          <ArrowRight className="w-10 h-10 sm:w-12 sm:h-12" />
+          <span className="text-[10px] sm:text-xs font-display font-bold tracking-wider opacity-75">
+            RIGHT
+          </span>
         </button>
       </div>
 
-      {/* Right Cluster: Handbrake, Reverse, Gas */}
-      <div className="flex items-end gap-2.5 pointer-events-auto">
+      {/* Bottom-Right Cluster: Handbrake, Reverse, Gas (positioned cleanly above speedometer) */}
+      <div className="fixed right-3 bottom-36 sm:right-5 sm:bottom-40 flex items-end gap-2 sm:gap-2.5 pointer-events-auto">
         <button
           type="button"
           aria-label="Handbrake"
           {...bindTouch('handbrake')}
-          className="px-3.5 h-14 rounded-xl bg-slate-950/82 active:bg-rose-500 border border-slate-600/80 text-slate-100 text-xs font-display font-bold tracking-wider shadow-lg touch-none"
+          className="px-3.5 h-14 rounded-xl bg-slate-950/84 active:bg-rose-500 border border-slate-600/80 text-slate-100 text-xs font-display font-bold tracking-wider shadow-lg touch-none"
         >
           DRIFT
         </button>
@@ -82,7 +88,7 @@ export function TouchControls({ onInputChange }: TouchControlsProps) {
           type="button"
           aria-label="Reverse or Frenzy"
           {...bindTouch('reverse')}
-          className="w-14 h-14 rounded-xl bg-slate-950/82 active:bg-cyan-500 active:text-slate-950 border border-slate-600/80 text-slate-100 flex items-center justify-center shadow-lg touch-none"
+          className="w-14 h-14 rounded-xl bg-slate-950/84 active:bg-cyan-500 active:text-slate-950 border border-slate-600/80 text-slate-100 flex items-center justify-center shadow-lg touch-none"
         >
           <ArrowDown className="w-6 h-6" />
         </button>

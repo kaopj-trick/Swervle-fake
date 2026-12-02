@@ -1,11 +1,94 @@
 import { createInitialVehicleState } from './physics';
 import type {
   CheckpointGate,
+  CountdownPhase,
   GhostFrame,
   GhostRecording,
   TrackData,
   VehicleState,
 } from './types';
+
+export const COUNTDOWN_CONSTANTS = {
+  STEP_MS: 800,
+  TOTAL_MS: 2400,
+  GO_BANNER_MS: 650,
+} as const;
+
+export interface CountdownState {
+  remainingMs: number;
+  goBannerMs: number;
+  phase: CountdownPhase;
+  active: boolean;
+}
+
+export function createCountdownState(): CountdownState {
+  return {
+    remainingMs: COUNTDOWN_CONSTANTS.TOTAL_MS,
+    goBannerMs: 0,
+    phase: 3,
+    active: true,
+  };
+}
+
+export interface CountdownStepResult {
+  state: CountdownState;
+  changedPhase: CountdownPhase;
+}
+
+export function stepCountdown(
+  current: CountdownState,
+  dtMs: number
+): CountdownStepResult {
+  const safeDt = Math.max(0, dtMs);
+  if (current.active) {
+    const nextRemaining = Math.max(0, current.remainingMs - safeDt);
+    if (nextRemaining > 0) {
+      const stepIdx = Math.min(
+        3,
+        Math.max(1, Math.ceil(nextRemaining / COUNTDOWN_CONSTANTS.STEP_MS))
+      ) as 1 | 2 | 3;
+      const changedPhase = stepIdx !== current.phase ? stepIdx : null;
+      return {
+        state: {
+          remainingMs: nextRemaining,
+          goBannerMs: 0,
+          phase: stepIdx,
+          active: true,
+        },
+        changedPhase,
+      };
+    }
+
+    const overflowMs = Math.max(0, safeDt - current.remainingMs);
+    const goBannerMs = Math.max(0, COUNTDOWN_CONSTANTS.GO_BANNER_MS - overflowMs);
+    const phase: CountdownPhase = goBannerMs > 0 ? 'GO' : null;
+    return {
+      state: {
+        remainingMs: 0,
+        goBannerMs,
+        phase,
+        active: false,
+      },
+      changedPhase: 'GO',
+    };
+  }
+
+  if (current.goBannerMs > 0) {
+    const nextGo = Math.max(0, current.goBannerMs - safeDt);
+    const nextPhase: CountdownPhase = nextGo > 0 ? 'GO' : null;
+    return {
+      state: {
+        remainingMs: 0,
+        goBannerMs: nextGo,
+        phase: nextPhase,
+        active: false,
+      },
+      changedPhase: null,
+    };
+  }
+
+  return { state: current, changedPhase: null };
+}
 
 export interface RaceSessionState {
   status: 'racing' | 'finished';

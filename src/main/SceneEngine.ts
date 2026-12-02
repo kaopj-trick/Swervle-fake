@@ -13,16 +13,20 @@ import {
   stepVehiclePhysics,
 } from './physics';
 import {
+  createCountdownState,
   createRaceSession,
   recoverToCheckpoint,
   sampleGhostAtTime,
+  stepCountdown,
   updateRaceSession,
+  type CountdownState,
   type RaceSessionState,
 } from './raceSession';
 import { buildTrackScene, type BuiltTrackScene } from './TrackMeshBuilder';
 import type {
   CameraMode,
   ControlInput,
+  CountdownPhase,
   GameSettings,
   GameStateMode,
   GarageConfig,
@@ -48,6 +52,7 @@ export interface HudTelemetry {
   checkpointIndex: number;
   totalCheckpoints: number;
   progress: number;
+  countdown: CountdownPhase;
 }
 
 export interface RaceFinishPayload {
@@ -119,6 +124,8 @@ export class SceneEngine {
 
   private vehicle: VehicleState;
   private session: RaceSessionState;
+  private countdown: CountdownState = createCountdownState();
+  private countdownInitialBeeped = false;
   private gameMode: GameStateMode = 'title';
   private cameraMode: CameraMode = 'chase';
   private showGhost = true;
@@ -381,6 +388,10 @@ export class SceneEngine {
     this.touchInput = { ...this.touchInput, ...partial };
   }
 
+  unlockAudio(): void {
+    this.sound.unlock();
+  }
+
   loadTrack(track: TrackData, ghost: GhostRecording | null): void {
     this.track = track;
     this.ghostRecording = ghost;
@@ -422,6 +433,8 @@ export class SceneEngine {
   resetRun(): void {
     this.vehicle = createInitialVehicleState(this.track);
     this.session = createRaceSession(this.track);
+    this.countdown = createCountdownState();
+    this.countdownInitialBeeped = false;
     this.accumulator = 0;
     this.camReverseBlend = 0;
     this.camInitialized = false;
@@ -445,7 +458,13 @@ export class SceneEngine {
   }
 
   recoverCheckpoint(): void {
-    if (this.gameMode !== 'playing' || this.session.status !== 'racing') return;
+    if (
+      this.gameMode !== 'playing' ||
+      this.session.status !== 'racing' ||
+      this.countdown.active
+    ) {
+      return;
+    }
     this.vehicle = recoverToCheckpoint(this.session, this.track);
     this.camReverseBlend = 0;
     this.visualLift = 0;
@@ -781,6 +800,7 @@ export class SceneEngine {
       checkpointIndex: this.session.nextCheckpointIndex,
       totalCheckpoints: this.session.totalCheckpoints,
       progress: this.vehicle.progress,
+      countdown: this.countdown.phase,
     });
   }
 
@@ -793,22 +813,62 @@ export class SceneEngine {
 
     if (this.gameMode === 'playing' && this.session.status === 'racing') {
       const input = this.getCombinedInput();
-      this.accumulator += dt;
-      let steps = 0;
-      const maxStepsPerFrame = this.isSoftwareGl ? 12 : 6;
 
-      while (
-        this.accumulator >= PHYSICS_CONSTANTS.FIXED_DT &&
-        steps < maxStepsPerFrame
-      ) {
-        const prevVehicle = this.vehicle;
-        const wasGrounded = prevVehicle.grounded;
-        this.vehicle = stepVehiclePhysics(
-          prevVehicle,
-          input,
-          this.track,
-          PHYSICS_CONSTANTS.FIXED_DT
+      if (this.countdown.active) {
+        if (!this.countdownInitialBeeped) {
+          this.countdownInitialBeeped = true;
+          this.sound.playCountdownTick(false);
+        }
+        const prevPhase = this.countdown.phase;
+        const cdRes = stepCountdown(this.countdown, dt * 1000);
+        this.countdown = cdRes.state;
+        if (cdRes.changedPhase !== null) {
+          this.sound.playCountdownTick(cdRes.changedPhase === 'GO');
+        }
+        this.accumulator = 0;
+
+        // Subtle grid revving sound & visual wheel angle while waiting on the line
+        const revRpm = input.throttle ? 0.52 : input.reverse ? 0.36 : 0.12;
+        this.vehicle.rpmNorm = revRpm;
+        this.sound.updateContinuous(
+          true,
+          0,
+          input.throttle || input.reverse,
+          false,
+          false,
+          revRpm
         );
+
+        this.hudTimer += dt;
+        if (this.hudTimer >= 0.05 || this.countdown.phase !== prevPhase) {
+          this.hudTimer = 0;
+          this.emitHud();
+        }
+      } else {
+        if (this.countdown.goBannerMs > 0) {
+          const prevPhase = this.countdown.phase;
+          this.countdown = stepCountdown(this.countdown, dt * 1000).state;
+          if (this.countdown.phase !== prevPhase) {
+            this.emitHud();
+          }
+        }
+
+        this.accumulator += dt;
+        let steps = 0;
+        const maxStepsPerFrame = this.isSoftwareGl ? 12 : 6;
+
+        while (
+          this.accumulator >= PHYSICS_CONSTANTS.FIXED_DT &&
+          steps < maxStepsPerFrame
+        ) {
+          const prevVehicle = this.vehicle;
+          const wasGrounded = prevVehicle.grounded;
+          this.vehicle = stepVehiclePhysics(
+            prevVehicle,
+            input,
+            this.track,
+            PHYSICS_CONSTANTS.FIXED_DT
+          );
 
         // Gear upshift boost audio cue
         if (
@@ -880,10 +940,11 @@ export class SceneEngine {
         this.vehicle.rpmNorm
       );
 
-      this.hudTimer += dt;
-      if (this.hudTimer >= 0.05) {
-        this.hudTimer = 0;
-        this.emitHud();
+        this.hudTimer += dt;
+        if (this.hudTimer >= 0.05) {
+          this.hudTimer = 0;
+          this.emitHud();
+        }
       }
     }
 

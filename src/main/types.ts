@@ -8,6 +8,8 @@ export type CameraMode = 'chase' | 'close' | 'first-person';
 
 export type GameStateMode = 'title' | 'playing' | 'paused' | 'gameover';
 
+export type CountdownPhase = 3 | 2 | 1 | 'GO' | null;
+
 export type SpoilerStyle = 'gt' | 'ducktail' | 'rally' | 'none';
 
 export interface Vec3 {

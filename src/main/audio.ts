@@ -149,6 +149,14 @@ export class SoundEngine {
     this.playTone(587.33, 880, 0.14, 'triangle', 0.28);
   }
 
+  playCountdownTick(isGo: boolean): void {
+    if (isGo) {
+      this.playTone(880, 1046.5, 0.24, 'triangle', 0.3);
+    } else {
+      this.playTone(440, 435, 0.14, 'triangle', 0.24);
+    }
+  }
+
   playGearShift(gear: number): void {
     const f0 = 260 + gear * 35;
     this.playTone(f0, f0 * 1.38, 0.14, 'triangle', 0.18);

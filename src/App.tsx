@@ -113,6 +113,7 @@ export default function App() {
     checkpointIndex: 0,
     totalCheckpoints: initialTrack.checkpoints.length,
     progress: 0,
+    countdown: 3,
   });
 
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
@@ -228,6 +229,7 @@ export default function App() {
     setSubModal(null);
     setRaceResult(null);
     setCheckpointBanner(null);
+    engineRef.current?.unlockAudio();
     engineRef.current?.setGhostRecording(
       getBestGhostForSeed(trackRef.current.seed)
     );
@@ -243,6 +245,7 @@ export default function App() {
     }
     setRaceResult(null);
     setCheckpointBanner(null);
+    engineRef.current?.unlockAudio();
     engineRef.current?.setGhostRecording(
       getBestGhostForSeed(trackRef.current.seed)
     );

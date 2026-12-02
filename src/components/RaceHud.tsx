@@ -97,6 +97,55 @@ export function RaceHud({
           </div>
         )}
 
+        {/* Pre-Race Countdown Overlay */}
+        {telemetry.countdown !== null && (
+          <div
+            className="fixed inset-0 pointer-events-none flex flex-col items-center justify-center z-10"
+            data-testid="race-countdown"
+            data-countdown={String(telemetry.countdown)}
+            aria-live="polite"
+          >
+            <div className="px-7 py-4 sm:px-9 sm:py-5 rounded-2xl bg-slate-950/88 border-2 border-slate-700/80 shadow-2xl flex flex-col items-center gap-2">
+              <div className="flex items-center gap-2.5" aria-hidden="true">
+                {[3, 2, 1].map((step) => {
+                  const isGo = telemetry.countdown === 'GO';
+                  const lit =
+                    isGo ||
+                    (typeof telemetry.countdown === 'number' &&
+                      telemetry.countdown <= step);
+                  return (
+                    <span
+                      key={step}
+                      className={`w-3.5 h-3.5 rounded-full border transition-colors ${
+                        isGo
+                          ? 'bg-emerald-400 border-emerald-200'
+                          : lit
+                            ? 'bg-amber-400 border-amber-200'
+                            : 'bg-slate-800 border-slate-700'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+              <span
+                className={`font-display text-6xl sm:text-8xl font-black leading-none tracking-tight tabular-nums ${
+                  telemetry.countdown === 'GO'
+                    ? 'text-emerald-400'
+                    : 'text-amber-400'
+                }`}
+                style={{
+                  textShadow: '0 4px 18px rgba(2, 6, 23, 0.9)',
+                }}
+              >
+                {telemetry.countdown === 'GO' ? 'GO!' : telemetry.countdown}
+              </span>
+              <span className="text-[11px] sm:text-xs font-display font-bold uppercase tracking-[0.26em] text-slate-300">
+                {telemetry.countdown === 'GO' ? 'FULL THROTTLE' : 'GET READY'}
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* Top-Right Utility Controls */}
         <div className="flex items-center gap-1 sm:gap-1.5 pointer-events-auto shrink-0">
           <button
@@ -189,31 +238,43 @@ export function RaceHud({
             {telemetry.gearBoost && (
               <div
                 data-testid="hud-gear-boost"
-                className="px-2.5 py-1 rounded-md text-xs font-display font-bold tracking-wider bg-amber-400 text-slate-950 border border-amber-200 shadow-lg"
+                className="hidden sm:block px-2.5 py-1 rounded-md text-xs font-display font-bold tracking-wider bg-amber-400 text-slate-950 border border-amber-200 shadow-lg"
               >
                 SHIFT BOOST
               </div>
             )}
 
-            {/* Physics-backed Frenzy Mode Indicator */}
+            {/* Physics-backed Frenzy Mode Indicator (also shows Shift Boost cleanly on narrow mobile) */}
             <div
               data-testid="frenzy-indicator"
               data-frenzy={telemetry.frenzyMode ? 'active' : 'inactive'}
-              className={`px-3 py-1 rounded-md text-xs font-display font-bold tracking-wider transition-colors border ${
+              className={`px-2.5 sm:px-3 py-1 rounded-md text-[11px] sm:text-xs font-display font-bold tracking-wider transition-colors border ${
                 telemetry.frenzyMode
                   ? 'bg-cyan-500 text-slate-950 border-cyan-300 shadow-lg'
-                  : 'bg-slate-950/75 text-slate-400 border-slate-800'
+                  : telemetry.gearBoost
+                    ? 'bg-amber-400 sm:bg-slate-950/75 text-slate-950 sm:text-slate-400 border-amber-200 sm:border-slate-800 shadow-lg sm:shadow-none'
+                    : 'bg-slate-950/75 text-slate-400 border-slate-800'
               }`}
             >
-              {telemetry.frenzyMode
-                ? 'FRENZY MODE · 2X REVERSE ACTIVE'
-                : 'FRENZY READY (REV > 30)'}
+              {telemetry.frenzyMode ? (
+                <>
+                  <span className="sm:hidden">FRENZY · 2X REV</span>
+                  <span className="hidden sm:inline">FRENZY MODE · 2X REVERSE ACTIVE</span>
+                </>
+              ) : (
+                <>
+                  <span className="sm:hidden">
+                    {telemetry.gearBoost ? 'SHIFT BOOST' : 'FRENZY (REV > 30)'}
+                  </span>
+                  <span className="hidden sm:inline">FRENZY READY (REV &gt; 30)</span>
+                </>
+              )}
             </div>
           </div>
 
-          <div className="px-4 py-2.5 rounded-lg bg-slate-950/84 border border-slate-700/75 shadow-lg flex items-center gap-3.5">
+          <div className="px-3 py-2 sm:px-4 sm:py-2.5 rounded-lg bg-slate-950/84 border border-slate-700/75 shadow-lg flex items-center gap-2.5 sm:gap-3.5">
             {/* Automatic 7-Speed Gear Box Readout */}
-            <div className="flex flex-col items-center justify-center pr-3 border-r border-slate-700/70">
+            <div className="flex flex-col items-center justify-center pr-2.5 sm:pr-3 border-r border-slate-700/70">
               <span className="text-[10px] font-semibold tracking-wider text-slate-400 leading-none">
                 GEAR
               </span>

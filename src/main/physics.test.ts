@@ -8,9 +8,12 @@ import {
 } from './physics';
 import { generateTrack } from './trackGen';
 import {
+  COUNTDOWN_CONSTANTS,
+  createCountdownState,
   createRaceSession,
   recoverToCheckpoint,
   sampleGhostAtTime,
+  stepCountdown,
   updateRaceSession,
 } from './raceSession';
 import type { ControlInput, SurfaceQueryResult, SurfaceType } from './types';
@@ -698,6 +701,41 @@ test('Landing not on wheels gives a gentle non-aggressive bounce, while wheel la
   assert.equal(wheelDrop.grounded, true);
   assert.equal(wheelDrop.vy, 0);
   assert.equal(wheelDrop.tippedOver, false);
+});
+
+test('Pre-race countdown progresses 3 -> 2 -> 1 -> GO -> null cleanly', () => {
+  let cd = createCountdownState();
+  assert.equal(cd.active, true);
+  assert.equal(cd.phase, 3);
+  assert.equal(cd.remainingMs, COUNTDOWN_CONSTANTS.TOTAL_MS);
+
+  // Advance across step 3 -> 2
+  let step = stepCountdown(cd, COUNTDOWN_CONSTANTS.STEP_MS);
+  cd = step.state;
+  assert.equal(cd.active, true);
+  assert.equal(cd.phase, 2);
+  assert.equal(step.changedPhase, 2);
+
+  // Advance across step 2 -> 1
+  step = stepCountdown(cd, COUNTDOWN_CONSTANTS.STEP_MS);
+  cd = step.state;
+  assert.equal(cd.active, true);
+  assert.equal(cd.phase, 1);
+  assert.equal(step.changedPhase, 1);
+
+  // Advance across step 1 -> GO (race immediately unblocked)
+  step = stepCountdown(cd, COUNTDOWN_CONSTANTS.STEP_MS);
+  cd = step.state;
+  assert.equal(cd.active, false);
+  assert.equal(cd.phase, 'GO');
+  assert.equal(step.changedPhase, 'GO');
+
+  // Advance past GO banner duration -> hidden (null)
+  step = stepCountdown(cd, COUNTDOWN_CONSTANTS.GO_BANNER_MS + 10);
+  cd = step.state;
+  assert.equal(cd.active, false);
+  assert.equal(cd.phase, null);
+  assert.equal(step.changedPhase, null);
 });
 
 
