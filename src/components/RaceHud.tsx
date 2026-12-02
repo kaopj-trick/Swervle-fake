@@ -1,7 +1,7 @@
 import { Camera, Eye, EyeOff, Pause, RotateCcw, Undo2 } from 'lucide-react';
-import type { HudTelemetry } from '../game/SceneEngine';
-import type { CameraMode } from '../game/types';
-import { formatRaceTime } from '../game/storage';
+import type { HudTelemetry } from '../main/SceneEngine';
+import type { CameraMode } from '../main/types';
+import { formatRaceTime } from '../main/storage';
 
 interface RaceHudProps {
   telemetry: HudTelemetry;

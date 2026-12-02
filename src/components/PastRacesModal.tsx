@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Play, Trash2, Upload, X } from 'lucide-react';
-import type { GhostRecording, RaceRecord } from '../game/types';
-import { formatRaceTime, validateGhostJson } from '../game/storage';
+import type { GhostRecording, RaceRecord } from '../main/types';
+import { formatRaceTime, validateGhostJson } from '../main/storage';
 
 interface PastRacesModalProps {
   records: RaceRecord[];

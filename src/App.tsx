@@ -8,12 +8,12 @@ import { SettingsModal } from './components/SettingsModal';
 import { TitleMenu } from './components/TitleMenu';
 import { TouchControls } from './components/TouchControls';
 import { TrackPreviewModal } from './components/TrackPreviewModal';
-import { generateRandomSeed, getDailySeed } from './game/prng';
+import { generateRandomSeed, getDailySeed } from './main/prng';
 import {
   SceneEngine,
   type HudTelemetry,
   type RaceFinishPayload,
-} from './game/SceneEngine';
+} from './main/SceneEngine';
 import {
   clearRaceRecords,
   getPersonalBestForSeed,
@@ -25,8 +25,8 @@ import {
   saveImportedGhost,
   saveRaceRecord,
   saveSettings,
-} from './game/storage';
-import { generateTrack } from './game/trackGen';
+} from './main/storage';
+import { generateTrack } from './main/trackGen';
 import type {
   CameraMode,
   ControlInput,
@@ -37,7 +37,7 @@ import type {
   MapMode,
   RaceRecord,
   TrackData,
-} from './game/types';
+} from './main/types';
 
 type TitleSubModal =
   | null

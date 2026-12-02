@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Check, Copy, Download, Home, RotateCcw, Share2, Shuffle } from 'lucide-react';
-import type { RaceFinishPayload } from '../game/SceneEngine';
-import { formatRaceTime } from '../game/storage';
+import type { RaceFinishPayload } from '../main/SceneEngine';
+import { formatRaceTime } from '../main/storage';
 
 interface ResultsModalProps {
   seed: string;

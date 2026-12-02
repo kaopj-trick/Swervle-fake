@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import type { CameraMode, GameSettings } from '../game/types';
+import type { CameraMode, GameSettings } from '../main/types';
 
 interface SettingsModalProps {
   settings: GameSettings;

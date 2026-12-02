@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Play, Share2, Shuffle, X } from 'lucide-react';
-import type { MapMode, TrackData } from '../game/types';
-import { formatRaceTime } from '../game/storage';
+import type { MapMode, TrackData } from '../main/types';
+import { formatRaceTime } from '../main/storage';
 
 interface TrackPreviewModalProps {
   mode: MapMode;

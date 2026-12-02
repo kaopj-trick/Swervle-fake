@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import type { GarageConfig, SpoilerStyle } from '../game/types';
+import type { GarageConfig, SpoilerStyle } from '../main/types';
 
 interface GarageModalProps {
   config: GarageConfig;

@@ -1,5 +1,5 @@
 import { Camera, Eye, EyeOff, Home, Play, RotateCcw, Undo2 } from 'lucide-react';
-import type { CameraMode } from '../game/types';
+import type { CameraMode } from '../main/types';
 
 interface PauseModalProps {
   seed: string;

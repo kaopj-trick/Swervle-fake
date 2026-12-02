@@ -1,5 +1,5 @@
-import type { MapMode, TrackData } from '../game/types';
-import { formatRaceTime } from '../game/storage';
+import type { MapMode, TrackData } from '../main/types';
+import { formatRaceTime } from '../main/storage';
 import {
   Calendar,
   Car,

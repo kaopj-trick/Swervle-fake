@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from 'lucide-react';
-import type { ControlInput } from '../game/types';
+import type { ControlInput } from '../main/types';
 
 interface TouchControlsProps {
   onInputChange: (partial: Partial<ControlInput>) => void;
