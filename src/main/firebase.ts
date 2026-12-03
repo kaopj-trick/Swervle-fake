@@ -1,0 +1,333 @@
+import { initializeApp } from 'firebase/app';
+import {
+  GoogleAuthProvider,
+  getAuth,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type Unsubscribe,
+  type User,
+} from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocFromServer,
+  getDocs,
+  getFirestore,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  type DocumentData,
+} from 'firebase/firestore';
+import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  sanitizeDisplayName,
+  sanitizeHexColor,
+  sanitizeSeedForFirestore,
+  validateRaceTimePayload,
+  validateUserProfilePayload,
+  type LeaderboardEntry,
+  type UserProfile,
+} from './leaderboard';
+import type { BiomeType, MapMode } from './types';
+
+const app = initializeApp(firebaseConfig);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const auth = getAuth(app);
+
+const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+async function testConnection(): Promise<void> {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.includes('the client is offline')
+    ) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+void testConnection();
+
+export function subscribeAuth(cb: (user: User | null) => void): Unsubscribe {
+  return onAuthStateChanged(auth, cb);
+}
+
+export async function signInWithGoogle(): Promise<User> {
+  const cred = await signInWithPopup(auth, googleProvider);
+  return cred.user;
+}
+
+export async function signOutAccount(): Promise<void> {
+  await signOut(auth);
+}
+
+function toMs(val: unknown): number {
+  if (val instanceof Timestamp) return val.toMillis();
+  if (typeof val === 'number') return val;
+  return Date.now();
+}
+
+export async function ensureAndLoadUserProfile(
+  user: User,
+  defaultCarColor: string
+): Promise<UserProfile> {
+  const path = `users/${user.uid}`;
+  const ref = doc(db, 'users', user.uid);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const data = snap.data() as DocumentData;
+      return {
+        uid: String(data.uid ?? user.uid),
+        displayName: sanitizeDisplayName(data.displayName),
+        carColor: sanitizeHexColor(data.carColor),
+        createdAtMs: toMs(data.createdAt),
+        updatedAtMs: toMs(data.updatedAt),
+      };
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  const displayName = sanitizeDisplayName(
+    user.displayName || user.email?.split('@')[0] || 'Driver'
+  );
+  const carColor = sanitizeHexColor(defaultCarColor);
+  const validationErr = validateUserProfilePayload({
+    uid: user.uid,
+    displayName,
+    carColor,
+  });
+  if (validationErr) {
+    throw new Error(validationErr);
+  }
+
+  try {
+    await setDoc(ref, {
+      uid: user.uid,
+      displayName,
+      carColor,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      uid: user.uid,
+      displayName,
+      carColor,
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateUserProfile(
+  uid: string,
+  updates: { displayName: string; carColor: string }
+): Promise<UserProfile> {
+  const displayName = sanitizeDisplayName(updates.displayName);
+  const carColor = sanitizeHexColor(updates.carColor);
+  const validationErr = validateUserProfilePayload({
+    uid,
+    displayName,
+    carColor,
+  });
+  if (validationErr) {
+    throw new Error(validationErr);
+  }
+
+  const path = `users/${uid}`;
+  const ref = doc(db, 'users', uid);
+  try {
+    await updateDoc(ref, {
+      displayName,
+      carColor,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      uid,
+      displayName,
+      carColor,
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function submitRaceTime(params: {
+  user: User;
+  profile: UserProfile | null;
+  seed: string;
+  mode: MapMode;
+  biome: BiomeType;
+  timeMs: number;
+  maxSpeed: number;
+  maxBackwardSpeed: number;
+  usedFrenzy: boolean;
+  carColor: string;
+}): Promise<string> {
+  const runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const path = `raceTimes/${runId}`;
+
+  const payload = {
+    playerUid: params.user.uid,
+    playerName: sanitizeDisplayName(
+      params.profile?.displayName ||
+        params.user.displayName ||
+        params.user.email?.split('@')[0]
+    ),
+    carColor: sanitizeHexColor(params.carColor || params.profile?.carColor),
+    seed: sanitizeSeedForFirestore(params.seed),
+    mode: params.mode,
+    biome: params.biome,
+    timeMs: Math.round(params.timeMs),
+    maxSpeed: Math.max(0, Math.round(params.maxSpeed * 10) / 10),
+    maxBackwardSpeed: Math.max(
+      0,
+      Math.round(params.maxBackwardSpeed * 10) / 10
+    ),
+    usedFrenzy: Boolean(params.usedFrenzy),
+    isPublic: true as const,
+  };
+
+  const validationErr = validateRaceTimePayload(payload);
+  if (validationErr) {
+    throw new Error(validationErr);
+  }
+
+  try {
+    await setDoc(doc(db, 'raceTimes', runId), {
+      ...payload,
+      createdAt: serverTimestamp(),
+    });
+    return runId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+function mapLeaderboardDoc(id: string, data: DocumentData): LeaderboardEntry {
+  return {
+    id,
+    playerUid: String(data.playerUid ?? ''),
+    playerName: sanitizeDisplayName(data.playerName),
+    carColor: sanitizeHexColor(data.carColor),
+    seed: String(data.seed ?? ''),
+    mode: (data.mode as MapMode) ?? 'seeded',
+    biome: (data.biome as BiomeType) ?? 'canyon',
+    timeMs: Number(data.timeMs ?? 0),
+    maxSpeed: Number(data.maxSpeed ?? 0),
+    maxBackwardSpeed: Number(data.maxBackwardSpeed ?? 0),
+    usedFrenzy: Boolean(data.usedFrenzy),
+    isPublic: Boolean(data.isPublic),
+    createdAtMs: toMs(data.createdAt),
+  };
+}
+
+export function subscribeLeaderboard(
+  onData: (entries: LeaderboardEntry[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'raceTimes';
+  const q = query(
+    collection(db, 'raceTimes'),
+    where('isPublic', '==', true),
+    limit(500)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const entries = snapshot.docs.map((d) =>
+        mapLeaderboardDoc(d.id, d.data())
+      );
+      onData(entries);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function fetchLeaderboardOnce(): Promise<LeaderboardEntry[]> {
+  const path = 'raceTimes';
+  const q = query(
+    collection(db, 'raceTimes'),
+    where('isPublic', '==', true),
+    limit(500)
+  );
+  try {
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => mapLeaderboardDoc(d.id, d.data()));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}

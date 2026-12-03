@@ -1,0 +1,436 @@
+import { useMemo, useState } from 'react';
+import {
+  LogIn,
+  Play,
+  RefreshCw,
+  Trophy,
+  Users,
+  X,
+} from 'lucide-react';
+import type { User } from 'firebase/auth';
+import {
+  filterAndSortLeaderboard,
+  groupLeaderboardByPlayer,
+  type LeaderboardEntry,
+} from '../main/leaderboard';
+import { formatRaceTime } from '../main/storage';
+
+interface LeaderboardModalProps {
+  currentSeed: string;
+  entries: LeaderboardEntry[];
+  loading: boolean;
+  error: string | null;
+  user: User | null;
+  onRefresh: () => void;
+  onSignIn: () => Promise<void>;
+  onPlaySeed: (seed: string) => void;
+  onClose: () => void;
+}
+
+type ScopeMode = 'track' | 'all';
+type ViewMode = 'all-runs' | 'by-player';
+
+function formatRunDate(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  const d = new Date(ms);
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+export function LeaderboardModal({
+  currentSeed,
+  entries,
+  loading,
+  error,
+  user,
+  onRefresh,
+  onSignIn,
+  onPlaySeed,
+  onClose,
+}: LeaderboardModalProps) {
+  const [scope, setScope] = useState<ScopeMode>('track');
+  const [viewMode, setViewMode] = useState<ViewMode>('all-runs');
+  const [selectedPlayerUid, setSelectedPlayerUid] = useState<string>('');
+  const [signingIn, setSigningIn] = useState(false);
+
+  const seedFilter = scope === 'track' ? currentSeed : null;
+
+  // Distinct players present in the current scope for the player filter dropdown
+  const availablePlayers = useMemo(() => {
+    const map = new Map<string, string>();
+    const scoped = filterAndSortLeaderboard(entries, { seedFilter });
+    for (const e of scoped) {
+      if (!map.has(e.playerUid)) {
+        map.set(e.playerUid, e.playerName);
+      }
+    }
+    return Array.from(map.entries()).map(([uid, name]) => ({ uid, name }));
+  }, [entries, seedFilter]);
+
+  const rankedRuns = useMemo(
+    () =>
+      filterAndSortLeaderboard(entries, {
+        seedFilter,
+        playerUidFilter: selectedPlayerUid || null,
+      }),
+    [entries, seedFilter, selectedPlayerUid]
+  );
+
+  const groupedPlayers = useMemo(
+    () => groupLeaderboardByPlayer(entries, seedFilter),
+    [entries, seedFilter]
+  );
+
+  const handleSignIn = async () => {
+    setSigningIn(true);
+    try {
+      await onSignIn();
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-slate-950/75"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Global Leaderboard"
+    >
+      <div className="w-full max-w-3xl rounded-xl bg-slate-900 border border-slate-700 shadow-2xl p-5 sm:p-6 flex flex-col gap-4 max-h-[90vh]">
+        {/* Header */}
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-lg bg-amber-500/15 border border-amber-500/40 flex items-center justify-center shrink-0">
+              <Trophy className="w-5 h-5 text-amber-400" aria-hidden="true" />
+            </div>
+            <div>
+              <h2 className="font-display text-2xl font-bold text-slate-50 leading-none">
+                Leaderboard
+              </h2>
+              <p className="text-xs text-slate-400 mt-1">
+                Every recorded time of each player across tracks.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onRefresh}
+              aria-label="Refresh leaderboard"
+              title="Refresh leaderboard"
+              className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
+            >
+              <RefreshCw
+                className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close leaderboard"
+              className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Account Callout when Signed Out */}
+        {!user && (
+          <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-800">
+            <span className="text-xs text-slate-300">
+              Sign in with Google to submit your times and appear on the leaderboard.
+            </span>
+            <button
+              type="button"
+              onClick={handleSignIn}
+              disabled={signingIn}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 text-xs font-bold transition-colors whitespace-nowrap"
+            >
+              <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{signingIn ? 'Signing in...' : 'Sign In'}</span>
+            </button>
+          </div>
+        )}
+
+        {/* Filter & View Mode Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 bg-slate-950 p-1 rounded-lg border border-slate-800">
+            <button
+              type="button"
+              onClick={() => {
+                setScope('track');
+                setSelectedPlayerUid('');
+              }}
+              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                scope === 'track'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              This Track ({currentSeed})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setScope('all');
+                setSelectedPlayerUid('');
+              }}
+              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                scope === 'all'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              All Tracks
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {viewMode === 'all-runs' && availablePlayers.length > 0 && (
+              <select
+                aria-label="Filter by player"
+                value={selectedPlayerUid}
+                onChange={(e) => setSelectedPlayerUid(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200 text-xs font-semibold focus:outline-none focus:border-cyan-400"
+              >
+                <option value="">All Players ({availablePlayers.length})</option>
+                {availablePlayers.map((p) => (
+                  <option key={p.uid} value={p.uid}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setViewMode('all-runs')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                  viewMode === 'all-runs'
+                    ? 'bg-cyan-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Every Time
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('by-player')}
+                className={`flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                  viewMode === 'by-player'
+                    ? 'bg-cyan-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>By Player</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Error Display */}
+        {error && (
+          <div className="px-3.5 py-2.5 rounded-lg bg-rose-950/50 border border-rose-800 text-xs text-rose-300">
+            {error}
+          </div>
+        )}
+
+        {/* Leaderboard Content */}
+        <div
+          className="flex-1 overflow-y-auto rounded-lg bg-slate-950 border border-slate-800 p-3 flex flex-col gap-2 min-h-[220px]"
+          data-testid="leaderboard-list"
+        >
+          {loading && entries.length === 0 ? (
+            <div className="text-sm text-slate-400 text-center py-10">
+              Loading leaderboard times...
+            </div>
+          ) : viewMode === 'all-runs' ? (
+            rankedRuns.length === 0 ? (
+              <div className="text-sm text-slate-400 text-center py-10">
+                No runs recorded here yet. Finish a race while signed in to set the
+                first time!
+              </div>
+            ) : (
+              rankedRuns.map((entry, idx) => {
+                const isMine = user?.uid === entry.playerUid;
+                const rank = idx + 1;
+                return (
+                  <div
+                    key={entry.id}
+                    className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-lg border ${
+                      isMine
+                        ? 'bg-slate-900/95 border-amber-500/50'
+                        : 'bg-slate-900 border-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        className={`w-7 text-center font-mono-tabular text-sm font-bold shrink-0 ${
+                          rank === 1
+                            ? 'text-amber-400'
+                            : rank === 2
+                              ? 'text-slate-200'
+                              : rank === 3
+                                ? 'text-orange-400'
+                                : 'text-slate-500'
+                        }`}
+                      >
+                        #{rank}
+                      </span>
+
+                      <span
+                        className="w-3 h-3 rounded-full border border-white/25 shrink-0"
+                        style={{ backgroundColor: entry.carColor }}
+                        aria-hidden="true"
+                      />
+
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPlayerUid(entry.playerUid)}
+                            className="text-sm font-bold text-slate-100 hover:text-cyan-300 transition-colors truncate text-left"
+                            title="Show every time for this player"
+                          >
+                            {entry.playerName}
+                          </button>
+                          {isMine && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                              YOU
+                            </span>
+                          )}
+                          {entry.usedFrenzy && (
+                            <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[10px] font-semibold">
+                              FRENZY
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-400 font-mono-tabular truncate">
+                          {entry.seed} · Top {Math.round(entry.maxSpeed)}
+                          {entry.maxBackwardSpeed > 30
+                            ? ` · Rev ${Math.round(entry.maxBackwardSpeed)}`
+                            : ''}
+                          {entry.createdAtMs > 0
+                            ? ` · ${formatRunDate(entry.createdAtMs)}`
+                            : ''}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3 shrink-0">
+                      <span className="font-mono-tabular text-base sm:text-lg font-bold text-amber-400">
+                        {formatRaceTime(entry.timeMs)}
+                      </span>
+                      {entry.seed !== currentSeed && (
+                        <button
+                          type="button"
+                          onClick={() => onPlaySeed(entry.seed)}
+                          className="flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold transition-colors whitespace-nowrap"
+                        >
+                          <Play className="w-3 h-3 fill-current" aria-hidden="true" />
+                          <span>Race</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )
+          ) : groupedPlayers.length === 0 ? (
+            <div className="text-sm text-slate-400 text-center py-10">
+              No player times recorded here yet.
+            </div>
+          ) : (
+            groupedPlayers.map((player, idx) => {
+              const isMine = user?.uid === player.playerUid;
+              return (
+                <div
+                  key={player.playerUid}
+                  className={`rounded-lg border p-3 flex flex-col gap-2 ${
+                    isMine
+                      ? 'bg-slate-900/95 border-amber-500/50'
+                      : 'bg-slate-900 border-slate-800'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="font-mono-tabular text-sm font-bold text-slate-400">
+                        #{idx + 1}
+                      </span>
+                      <span
+                        className="w-3 h-3 rounded-full border border-white/25 shrink-0"
+                        style={{ backgroundColor: player.carColor }}
+                        aria-hidden="true"
+                      />
+                      <span className="text-sm font-bold text-slate-100 truncate">
+                        {player.playerName}
+                      </span>
+                      {isMine && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                          YOU
+                        </span>
+                      )}
+                      <span className="text-xs text-slate-400">
+                        ({player.runCount} {player.runCount === 1 ? 'run' : 'runs'})
+                      </span>
+                    </div>
+                    <span className="font-mono-tabular text-base font-bold text-amber-400 shrink-0">
+                      Best {formatRaceTime(player.bestTimeMs)}
+                    </span>
+                  </div>
+
+                  {/* Every time recorded by this player */}
+                  <div className="flex flex-wrap gap-1.5 pl-6">
+                    {player.runs.map((run, rIdx) => (
+                      <div
+                        key={run.id}
+                        className="px-2.5 py-1 rounded bg-slate-950 border border-slate-800 flex items-center gap-1.5 text-xs"
+                      >
+                        <span className="text-slate-500 font-mono-tabular">
+                          {rIdx + 1}.
+                        </span>
+                        <span className="font-mono-tabular font-semibold text-slate-100">
+                          {formatRaceTime(run.timeMs)}
+                        </span>
+                        {scope === 'all' && (
+                          <span className="text-[11px] text-slate-400 font-mono-tabular">
+                            ({run.seed})
+                          </span>
+                        )}
+                        {run.usedFrenzy && (
+                          <span className="text-[10px] text-cyan-400 font-bold">
+                            F
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-slate-400">
+            Showing {rankedRuns.length} total{' '}
+            {rankedRuns.length === 1 ? 'time' : 'times'}
+            {selectedPlayerUid ? ' for selected player' : ''}
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-sm font-semibold transition-colors"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

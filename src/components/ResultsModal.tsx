@@ -1,5 +1,15 @@
 import { useState } from 'react';
-import { Check, Copy, Download, Home, RotateCcw, Share2, Shuffle } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Download,
+  Home,
+  LogIn,
+  RotateCcw,
+  Share2,
+  Shuffle,
+  Trophy,
+} from 'lucide-react';
 import type { RaceFinishPayload } from '../main/SceneEngine';
 import { formatRaceTime } from '../main/storage';
 
@@ -7,8 +17,13 @@ interface ResultsModalProps {
   seed: string;
   result: RaceFinishPayload;
   previousBestMs: number | null;
+  signedInName: string | null;
+  submissionStatus: 'idle' | 'submitting' | 'submitted' | 'error';
+  submissionError: string | null;
   onRetry: () => void;
   onGenerateAnother: () => void;
+  onOpenLeaderboard: () => void;
+  onSignInAndPost: () => Promise<void>;
   onMainMenu: () => void;
 }
 
@@ -16,11 +31,17 @@ export function ResultsModal({
   seed,
   result,
   previousBestMs,
+  signedInName,
+  submissionStatus,
+  submissionError,
   onRetry,
   onGenerateAnother,
+  onOpenLeaderboard,
+  onSignInAndPost,
   onMainMenu,
 }: ResultsModalProps) {
   const [copied, setCopied] = useState<'seed' | 'share' | 'ghost' | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
 
   const isNewBest = previousBestMs === null || result.timeMs < previousBestMs;
   const deltaMs = previousBestMs !== null ? result.timeMs - previousBestMs : 0;
@@ -40,6 +61,15 @@ export function ResultsModal({
     window.setTimeout(() => setCopied(null), 1800);
   };
 
+  const handleSignInAndPost = async () => {
+    setSigningIn(true);
+    try {
+      await onSignInAndPost();
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-slate-950/75"
@@ -47,7 +77,7 @@ export function ResultsModal({
       aria-modal="true"
       aria-label="Race Finished"
     >
-      <div className="w-full max-w-md rounded-xl bg-slate-900 border border-slate-700 shadow-2xl p-6 flex flex-col gap-5">
+      <div className="w-full max-w-md rounded-xl bg-slate-900 border border-slate-700 shadow-2xl p-6 flex flex-col gap-4">
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="font-display text-3xl font-bold text-slate-50">
@@ -110,6 +140,51 @@ export function ResultsModal({
               {result.usedFrenzy ? ' · Frenzy' : ''}
             </div>
           </div>
+        </div>
+
+        {/* Leaderboard Sync Banner */}
+        <div className="px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between gap-2">
+          {signedInName ? (
+            <div className="text-xs text-slate-300 min-w-0">
+              {submissionStatus === 'submitting' && (
+                <span>Posting time as {signedInName}...</span>
+              )}
+              {submissionStatus === 'submitted' && (
+                <span className="text-emerald-400 font-semibold">
+                  Posted to leaderboard as {signedInName}
+                </span>
+              )}
+              {submissionStatus === 'error' && (
+                <span className="text-rose-400">
+                  {submissionError || 'Failed to post time.'}
+                </span>
+              )}
+              {submissionStatus === 'idle' && (
+                <span>Ready to view on global leaderboard</span>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleSignInAndPost}
+              disabled={signingIn}
+              className="flex items-center gap-1.5 text-xs font-semibold text-amber-400 hover:text-amber-300 transition-colors text-left"
+            >
+              <LogIn className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                {signingIn ? 'Signing in...' : 'Sign in with Google to post time'}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onOpenLeaderboard}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+          >
+            <Trophy className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Leaderboard</span>
+          </button>
         </div>
 
         {/* Primary Actions */}

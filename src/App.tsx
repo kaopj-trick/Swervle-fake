@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import { AccountModal } from './components/AccountModal';
 import { GarageModal } from './components/GarageModal';
+import { LeaderboardModal } from './components/LeaderboardModal';
 import { PastRacesModal } from './components/PastRacesModal';
 import { PauseModal } from './components/PauseModal';
 import { RaceHud } from './components/RaceHud';
@@ -8,6 +11,17 @@ import { SettingsModal } from './components/SettingsModal';
 import { TitleMenu } from './components/TitleMenu';
 import { TouchControls } from './components/TouchControls';
 import { TrackPreviewModal } from './components/TrackPreviewModal';
+import {
+  ensureAndLoadUserProfile,
+  fetchLeaderboardOnce,
+  signInWithGoogle,
+  signOutAccount,
+  submitRaceTime,
+  subscribeAuth,
+  subscribeLeaderboard,
+  updateUserProfile,
+} from './main/firebase';
+import type { LeaderboardEntry, UserProfile } from './main/leaderboard';
 import { generateRandomSeed, getDailySeed } from './main/prng';
 import {
   SceneEngine,
@@ -44,7 +58,9 @@ type TitleSubModal =
   | { type: 'preview'; mode: MapMode }
   | { type: 'garage' }
   | { type: 'settings' }
-  | { type: 'history' };
+  | { type: 'history' }
+  | { type: 'leaderboard' }
+  | { type: 'account' };
 
 const CAMERA_CYCLE: CameraMode[] = ['chase', 'close', 'first-person'];
 
@@ -97,6 +113,21 @@ export default function App() {
   const [contextLost, setContextLost] = useState(false);
   const [isTouchDevice, setIsTouchDevice] = useState(false);
 
+  // Firebase Auth, Account Profile & Leaderboard State
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [leaderboardEntries, setLeaderboardEntries] = useState<LeaderboardEntry[]>(
+    []
+  );
+  const [leaderboardLoading, setLeaderboardLoading] = useState(false);
+  const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
+  const [submissionStatus, setSubmissionStatus] = useState<
+    'idle' | 'submitting' | 'submitted' | 'error'
+  >('idle');
+  const [submissionError, setSubmissionError] = useState<string | null>(null);
+  const [showPostRaceLeaderboard, setShowPostRaceLeaderboard] = useState(false);
+
   const [telemetry, setTelemetry] = useState<HudTelemetry>({
     elapsedMs: 0,
     speed: 0,
@@ -123,6 +154,9 @@ export default function App() {
   const subModalRef = useRef<TitleSubModal>(subModal);
   const cameraModeRef = useRef<CameraMode>(cameraMode);
   const showGhostRef = useRef<boolean>(showGhost);
+  const userRef = useRef<User | null>(user);
+  const profileRef = useRef<UserProfile | null>(profile);
+  const garageRef = useRef<GarageConfig>(garage);
   const bannerTimerRef = useRef<number>(0);
 
   trackRef.current = track;
@@ -130,6 +164,9 @@ export default function App() {
   subModalRef.current = subModal;
   cameraModeRef.current = cameraMode;
   showGhostRef.current = showGhost;
+  userRef.current = user;
+  profileRef.current = profile;
+  garageRef.current = garage;
 
   // Detect coarse pointer / touch capability
   useEffect(() => {
@@ -145,37 +182,146 @@ export default function App() {
     return () => window.removeEventListener('resize', checkTouch);
   }, []);
 
+  // Subscribe to Firebase Auth & load profile
+  useEffect(() => {
+    let active = true;
+    const unsub = subscribeAuth((nextUser) => {
+      if (!active) return;
+      setUser(nextUser);
+      setAuthReady(true);
+      if (nextUser) {
+        void ensureAndLoadUserProfile(nextUser, garageRef.current.bodyColor)
+          .then((loaded) => {
+            if (active) setProfile(loaded);
+          })
+          .catch((err) => {
+            console.error('Failed loading user profile:', err);
+          });
+      } else {
+        setProfile(null);
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  const refreshLeaderboard = useCallback(async () => {
+    setLeaderboardLoading(true);
+    setLeaderboardError(null);
+    try {
+      const list = await fetchLeaderboardOnce();
+      setLeaderboardEntries(list);
+    } catch (err) {
+      setLeaderboardError(
+        err instanceof Error
+          ? err.message
+          : 'Could not load global leaderboard.'
+      );
+    } finally {
+      setLeaderboardLoading(false);
+    }
+  }, []);
+
+  // Attach realtime onSnapshot listener only when auth is ready and user is authenticated
+  useEffect(() => {
+    if (!authReady || !user) return;
+    setLeaderboardLoading(true);
+    setLeaderboardError(null);
+    const unsub = subscribeLeaderboard(
+      (entries) => {
+        setLeaderboardEntries(entries);
+        setLeaderboardLoading(false);
+        setLeaderboardError(null);
+      },
+      (err) => {
+        setLeaderboardLoading(false);
+        setLeaderboardError(err.message);
+      }
+    );
+    return () => unsub();
+  }, [authReady, user]);
+
   // Sync document.body.dataset.state
   useEffect(() => {
     document.body.dataset.state = gameState;
   }, [gameState]);
 
-  const handleRaceFinish = useCallback((payload: RaceFinishPayload) => {
-    const activeTrack = trackRef.current;
-    const prevBest = getPersonalBestForSeed(activeTrack.seed)?.timeMs ?? null;
-    setPreviousBestOnFinish(prevBest);
+  const submitFinishToLeaderboard = useCallback(
+    async (
+      activeUser: User,
+      activeProfile: UserProfile | null,
+      activeTrack: TrackData,
+      payload: RaceFinishPayload
+    ) => {
+      setSubmissionStatus('submitting');
+      setSubmissionError(null);
+      try {
+        await submitRaceTime({
+          user: activeUser,
+          profile: activeProfile,
+          seed: activeTrack.seed,
+          mode: activeTrack.mode,
+          biome: activeTrack.biome,
+          timeMs: payload.timeMs,
+          maxSpeed: payload.maxSpeed,
+          maxBackwardSpeed: payload.maxBackwardSpeed,
+          usedFrenzy: payload.usedFrenzy,
+          carColor: garageRef.current.bodyColor,
+        });
+        setSubmissionStatus('submitted');
+      } catch (err) {
+        setSubmissionStatus('error');
+        setSubmissionError(
+          err instanceof Error ? err.message : 'Leaderboard upload failed.'
+        );
+      }
+    },
+    []
+  );
 
-    const updated = saveRaceRecord({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      seed: activeTrack.seed,
-      mode: activeTrack.mode,
-      biome: activeTrack.biome,
-      timeMs: payload.timeMs,
-      dateIso: new Date().toISOString(),
-      usedFrenzy: payload.usedFrenzy,
-      maxSpeed: payload.maxSpeed,
-      maxBackwardSpeed: payload.maxBackwardSpeed,
-      ghost: payload.ghost,
-    });
-    setRecords(updated);
-    const nextBest = getPersonalBestForSeed(activeTrack.seed)?.timeMs ?? null;
-    setPersonalBestMs(nextBest);
+  const handleRaceFinish = useCallback(
+    (payload: RaceFinishPayload) => {
+      const activeTrack = trackRef.current;
+      const prevBest = getPersonalBestForSeed(activeTrack.seed)?.timeMs ?? null;
+      setPreviousBestOnFinish(prevBest);
 
-    setRaceResult(payload);
-    setGameState('gameover');
-    document.body.dataset.state = 'gameover';
-    engineRef.current?.setGameMode('gameover');
-  }, []);
+      const updated = saveRaceRecord({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        seed: activeTrack.seed,
+        mode: activeTrack.mode,
+        biome: activeTrack.biome,
+        timeMs: payload.timeMs,
+        dateIso: new Date().toISOString(),
+        usedFrenzy: payload.usedFrenzy,
+        maxSpeed: payload.maxSpeed,
+        maxBackwardSpeed: payload.maxBackwardSpeed,
+        ghost: payload.ghost,
+      });
+      setRecords(updated);
+      const nextBest = getPersonalBestForSeed(activeTrack.seed)?.timeMs ?? null;
+      setPersonalBestMs(nextBest);
+
+      setRaceResult(payload);
+      setShowPostRaceLeaderboard(false);
+      setSubmissionStatus('idle');
+      setSubmissionError(null);
+      setGameState('gameover');
+      document.body.dataset.state = 'gameover';
+      engineRef.current?.setGameMode('gameover');
+
+      if (userRef.current) {
+        void submitFinishToLeaderboard(
+          userRef.current,
+          profileRef.current,
+          activeTrack,
+          payload
+        );
+      }
+    },
+    [submitFinishToLeaderboard]
+  );
 
   const handleCheckpointPass = useCallback((idx: number) => {
     clearTimeout(bannerTimerRef.current);
@@ -228,6 +374,7 @@ export default function App() {
     }
     setSubModal(null);
     setRaceResult(null);
+    setShowPostRaceLeaderboard(false);
     setCheckpointBanner(null);
     engineRef.current?.unlockAudio();
     engineRef.current?.setGhostRecording(
@@ -244,6 +391,7 @@ export default function App() {
       document.activeElement.blur();
     }
     setRaceResult(null);
+    setShowPostRaceLeaderboard(false);
     setCheckpointBanner(null);
     engineRef.current?.unlockAudio();
     engineRef.current?.setGhostRecording(
@@ -402,6 +550,48 @@ export default function App() {
     setGarage(next);
     saveGarageConfig(next);
     engineRef.current?.setGarageConfig(next);
+    if (user && profile) {
+      void updateUserProfile(user.uid, {
+        displayName: profile.displayName,
+        carColor: next.bodyColor,
+      })
+        .then((updated) => setProfile(updated))
+        .catch(() => {
+          // Non-fatal; local garage config is already saved
+        });
+    }
+  };
+
+  const handleSignIn = async () => {
+    const signedUser = await signInWithGoogle();
+    const loaded = await ensureAndLoadUserProfile(
+      signedUser,
+      garageRef.current.bodyColor
+    );
+    setUser(signedUser);
+    setProfile(loaded);
+  };
+
+  const handleSignOut = async () => {
+    await signOutAccount();
+    setUser(null);
+    setProfile(null);
+  };
+
+  const handleUpdateProfileName = async (displayName: string) => {
+    if (!user) return;
+    const updated = await updateUserProfile(user.uid, {
+      displayName,
+      carColor: garage.bodyColor,
+    });
+    setProfile(updated);
+  };
+
+  const handleOpenLeaderboard = () => {
+    setSubModal({ type: 'leaderboard' });
+    if (!user) {
+      void refreshLeaderboard();
+    }
   };
 
   const handleSettingsChange = (next: GameSettings) => {
@@ -452,8 +642,14 @@ export default function App() {
         <TitleMenu
           currentTrack={track}
           personalBestMs={personalBestMs}
+          accountName={
+            user ? profile?.displayName ?? user.displayName ?? 'Driver' : null
+          }
+          accountCarColor={profile?.carColor ?? garage.bodyColor}
           onRaceNow={startRace}
           onOpenMode={handleOpenMode}
+          onOpenLeaderboard={handleOpenLeaderboard}
+          onOpenAccount={() => setSubModal({ type: 'account' })}
           onOpenGarage={() => setSubModal({ type: 'garage' })}
           onOpenSettings={() => setSubModal({ type: 'settings' })}
           onOpenHistory={() => setSubModal({ type: 'history' })}
@@ -469,7 +665,39 @@ export default function App() {
           onGenerateRandom={handleGenerateRandom}
           onApplySeed={handleApplySeed}
           onSwitchDaily={handleSwitchDaily}
+          onOpenLeaderboard={handleOpenLeaderboard}
           onStartRace={startRace}
+          onClose={() => setSubModal(null)}
+        />
+      )}
+
+      {gameState === 'title' && subModal?.type === 'leaderboard' && (
+        <LeaderboardModal
+          currentSeed={track.seed}
+          entries={leaderboardEntries}
+          loading={leaderboardLoading}
+          error={leaderboardError}
+          user={user}
+          onRefresh={() => void refreshLeaderboard()}
+          onSignIn={handleSignIn}
+          onPlaySeed={(seed) => {
+            switchTrack(generateTrack(seed, 'seeded'));
+            startRace();
+          }}
+          onClose={() => setSubModal(null)}
+        />
+      )}
+
+      {gameState === 'title' && subModal?.type === 'account' && (
+        <AccountModal
+          authReady={authReady}
+          user={user}
+          profile={profile}
+          carColor={garage.bodyColor}
+          entries={leaderboardEntries}
+          onSignIn={handleSignIn}
+          onSignOut={handleSignOut}
+          onUpdateProfile={handleUpdateProfileName}
           onClose={() => setSubModal(null)}
         />
       )}
@@ -549,18 +777,60 @@ export default function App() {
       )}
 
       {/* Post-Race Results Modal */}
-      {gameState === 'gameover' && raceResult && (
+      {gameState === 'gameover' && raceResult && !showPostRaceLeaderboard && (
         <ResultsModal
           seed={track.seed}
           result={raceResult}
           previousBestMs={previousBestOnFinish}
+          signedInName={
+            user ? profile?.displayName ?? user.displayName ?? 'Driver' : null
+          }
+          submissionStatus={submissionStatus}
+          submissionError={submissionError}
           onRetry={restartRace}
           onGenerateAnother={() => {
             const next = generateTrack(generateRandomSeed(), 'random');
             switchTrack(next);
             startRace();
           }}
+          onOpenLeaderboard={() => {
+            setShowPostRaceLeaderboard(true);
+            if (!user) void refreshLeaderboard();
+          }}
+          onSignInAndPost={async () => {
+            const signedUser = await signInWithGoogle();
+            const loaded = await ensureAndLoadUserProfile(
+              signedUser,
+              garageRef.current.bodyColor
+            );
+            setUser(signedUser);
+            setProfile(loaded);
+            await submitFinishToLeaderboard(
+              signedUser,
+              loaded,
+              trackRef.current,
+              raceResult
+            );
+          }}
           onMainMenu={returnToMenu}
+        />
+      )}
+
+      {/* Post-Race Leaderboard View */}
+      {gameState === 'gameover' && raceResult && showPostRaceLeaderboard && (
+        <LeaderboardModal
+          currentSeed={track.seed}
+          entries={leaderboardEntries}
+          loading={leaderboardLoading}
+          error={leaderboardError}
+          user={user}
+          onRefresh={() => void refreshLeaderboard()}
+          onSignIn={handleSignIn}
+          onPlaySeed={(seed) => {
+            switchTrack(generateTrack(seed, 'seeded'));
+            startRace();
+          }}
+          onClose={() => setShowPostRaceLeaderboard(false)}
         />
       )}
     </div>

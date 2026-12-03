@@ -5,16 +5,23 @@ import {
   Car,
   Compass,
   History,
+  LogIn,
   Play,
   Settings,
   Shuffle,
+  Trophy,
+  User as UserIcon,
 } from 'lucide-react';
 
 interface TitleMenuProps {
   currentTrack: TrackData;
   personalBestMs: number | null;
+  accountName: string | null;
+  accountCarColor: string;
   onRaceNow: () => void;
   onOpenMode: (mode: MapMode) => void;
+  onOpenLeaderboard: () => void;
+  onOpenAccount: () => void;
   onOpenGarage: () => void;
   onOpenSettings: () => void;
   onOpenHistory: () => void;
@@ -23,15 +30,19 @@ interface TitleMenuProps {
 export function TitleMenu({
   currentTrack,
   personalBestMs,
+  accountName,
+  accountCarColor,
   onRaceNow,
   onOpenMode,
+  onOpenLeaderboard,
+  onOpenAccount,
   onOpenGarage,
   onOpenSettings,
   onOpenHistory,
 }: TitleMenuProps) {
   return (
     <div className="fixed inset-0 z-20 flex flex-col justify-between p-6 md:p-10 pointer-events-none bg-gradient-to-r from-slate-950/65 via-slate-950/20 to-transparent">
-      {/* Top Lockup & Active Track Summary */}
+      {/* Top Lockup, Active Track Summary & Account Trigger */}
       <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
         <div className="pointer-events-auto max-w-md">
           {/* Custom Inline SVG Racing Wordmark */}
@@ -78,6 +89,33 @@ export function TitleMenu({
             )}
           </div>
         </div>
+
+        {/* Top-Right Account Button */}
+        <div className="pointer-events-auto self-start">
+          <button
+            type="button"
+            onClick={onOpenAccount}
+            data-testid="title-account-button"
+            className="flex items-center gap-2.5 px-3.5 py-2 rounded-lg bg-slate-950/88 hover:bg-slate-900 border border-slate-700/80 text-slate-100 text-xs sm:text-sm font-semibold shadow-lg transition-colors whitespace-nowrap"
+          >
+            {accountName ? (
+              <>
+                <span
+                  className="w-3 h-3 rounded-full border border-white/30 shrink-0"
+                  style={{ backgroundColor: accountCarColor }}
+                  aria-hidden="true"
+                />
+                <UserIcon className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
+                <span className="max-w-[140px] truncate">{accountName}</span>
+              </>
+            ) : (
+              <>
+                <LogIn className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
+                <span>Account · Sign In</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
       {/* Main Action Cluster (Left-Anchored, Leaving Center-Right 3D World Clear) */}
@@ -118,6 +156,16 @@ export function TitleMenu({
           >
             <Compass className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
             <span>Enter Seed</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenLeaderboard}
+            data-testid="title-leaderboard-button"
+            className="flex items-center gap-3 px-3.5 py-2.5 rounded-md bg-slate-900/90 hover:bg-slate-800 text-slate-100 text-sm font-semibold transition-colors text-left whitespace-nowrap"
+          >
+            <Trophy className="w-4 h-4 text-amber-300 shrink-0" aria-hidden="true" />
+            <span>Leaderboard</span>
           </button>
 
           <div className="h-px bg-slate-800 my-0.5" />

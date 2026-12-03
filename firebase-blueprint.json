@@ -1,0 +1,122 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated racer account profile storing driver name and livery preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "carColor": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "carColor", "createdAt", "updatedAt"]
+    },
+    "RaceTimeEntry": {
+      "title": "RaceTimeEntry",
+      "description": "Immutable completed race run submitted by a verified player for the leaderboard.",
+      "type": "object",
+      "properties": {
+        "playerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "carColor": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "seed": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\- ]+$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["daily", "random", "seeded"]
+        },
+        "biome": {
+          "type": "string",
+          "enum": ["canyon", "alpine", "highlands", "coastal"]
+        },
+        "timeMs": {
+          "type": "number"
+        },
+        "maxSpeed": {
+          "type": "number"
+        },
+        "maxBackwardSpeed": {
+          "type": "number"
+        },
+        "usedFrenzy": {
+          "type": "boolean"
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "playerUid",
+        "playerName",
+        "carColor",
+        "seed",
+        "mode",
+        "biome",
+        "timeMs",
+        "maxSpeed",
+        "maxBackwardSpeed",
+        "usedFrenzy",
+        "isPublic",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Account profile document owned and readable only by the signed-in user."
+    },
+    "/raceTimes/{runId}": {
+      "schema": {
+        "$ref": "#/entities/RaceTimeEntry"
+      },
+      "description": "Leaderboard entries storing every completed race time of each player."
+    }
+  }
+}

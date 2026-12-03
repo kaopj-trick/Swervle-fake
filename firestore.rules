@@ -1,0 +1,145 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Pillar 3: Global Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isHexColor(val) {
+      return val is string && val.size() == 7 && val.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    // Pillar 2: Strict Entity Validation Blueprints (match firebase-blueprint.json)
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'carColor', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'carColor', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 32
+        && isHexColor(data.carColor)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRaceTimeEntry(data) {
+      return data.keys().hasAll([
+          'playerUid',
+          'playerName',
+          'carColor',
+          'seed',
+          'mode',
+          'biome',
+          'timeMs',
+          'maxSpeed',
+          'maxBackwardSpeed',
+          'usedFrenzy',
+          'isPublic',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'playerUid',
+          'playerName',
+          'carColor',
+          'seed',
+          'mode',
+          'biome',
+          'timeMs',
+          'maxSpeed',
+          'maxBackwardSpeed',
+          'usedFrenzy',
+          'isPublic',
+          'createdAt'
+        ])
+        && isValidId(data.playerUid)
+        && data.playerName is string
+        && data.playerName.size() >= 1
+        && data.playerName.size() <= 32
+        && isHexColor(data.carColor)
+        && data.seed is string
+        && data.seed.size() >= 1
+        && data.seed.size() <= 64
+        && data.seed.matches('^[a-zA-Z0-9_\\- ]+$')
+        && data.mode in ['daily', 'random', 'seeded']
+        && data.biome in ['canyon', 'alpine', 'highlands', 'coastal']
+        && data.timeMs is number
+        && data.timeMs > 0
+        && data.timeMs <= 36000000
+        && data.maxSpeed is number
+        && data.maxSpeed >= 0
+        && data.maxSpeed <= 50000
+        && data.maxBackwardSpeed is number
+        && data.maxBackwardSpeed >= 0
+        && data.maxBackwardSpeed <= 50000
+        && data.usedFrenzy is bool
+        && data.isPublic is bool
+        && data.isPublic == true
+        && data.createdAt is timestamp;
+    }
+
+    // Account Profiles (strictly owner-only read/write, zero user enumeration)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'carColor', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Global Leaderboard Runs (every completed race time of each player, immutable)
+    match /raceTimes/{runId} {
+      allow get: if isValidId(runId) && existing().isPublic == true;
+      allow list: if existing().isPublic == true;
+      allow create: if isVerifiedUser()
+        && isValidId(runId)
+        && isValidRaceTimeEntry(incoming())
+        && incoming().playerUid == request.auth.uid
+        && incoming().isPublic == true
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

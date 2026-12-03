@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Play, Share2, Shuffle, X } from 'lucide-react';
+import { Check, Copy, Play, Share2, Shuffle, Trophy, X } from 'lucide-react';
 import type { MapMode, TrackData } from '../main/types';
 import { formatRaceTime } from '../main/storage';
 
@@ -10,6 +10,7 @@ interface TrackPreviewModalProps {
   onGenerateRandom: () => void;
   onApplySeed: (seed: string) => void;
   onSwitchDaily: () => void;
+  onOpenLeaderboard: () => void;
   onStartRace: () => void;
   onClose: () => void;
 }
@@ -21,6 +22,7 @@ export function TrackPreviewModal({
   onGenerateRandom,
   onApplySeed,
   onSwitchDaily,
+  onOpenLeaderboard,
   onStartRace,
   onClose,
 }: TrackPreviewModalProps) {
@@ -291,6 +293,15 @@ export function TrackPreviewModal({
                 <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
               )}
               <span>{copiedType === 'link' ? 'Link Copied' : 'Share Seed'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenLeaderboard}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold transition-colors whitespace-nowrap"
+            >
+              <Trophy className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Leaderboard</span>
             </button>
           </div>
         </div>
