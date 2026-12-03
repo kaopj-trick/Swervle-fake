@@ -23,20 +23,24 @@ import {
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
   type DocumentData,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   formatFirebaseAuthError,
+  prepareGhostFramesForFirestore,
   sanitizeDisplayName,
   sanitizeHexColor,
   sanitizeSeedForFirestore,
+  selectLeaderboardGhostEntries,
+  validateRaceGhostPayload,
   validateRaceTimePayload,
   validateUserProfilePayload,
   type LeaderboardEntry,
   type UserProfile,
 } from './leaderboard';
-import type { BiomeType, MapMode } from './types';
+import type { BiomeType, GhostFrame, GhostRecording, MapMode } from './types';
 
 export { formatFirebaseAuthError };
 
@@ -286,22 +290,34 @@ export async function submitRaceTime(params: {
   maxBackwardSpeed: number;
   usedFrenzy: boolean;
   carColor: string;
+  ghostFrames?: GhostFrame[];
 }): Promise<string> {
   const runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const path = `raceTimes/${runId}`;
 
+  const playerName = sanitizeDisplayName(
+    params.profile?.displayName ||
+      params.user.displayName ||
+      params.user.email?.split('@')[0]
+  );
+  const carColor = sanitizeHexColor(params.carColor || params.profile?.carColor);
+  const seed = sanitizeSeedForFirestore(params.seed);
+  const timeMs = Math.round(params.timeMs);
+
+  const preparedFrames =
+    params.ghostFrames && params.ghostFrames.length > 0
+      ? prepareGhostFramesForFirestore(params.ghostFrames)
+      : [];
+  const hasGhost = preparedFrames.length > 0;
+
   const payload = {
     playerUid: params.user.uid,
-    playerName: sanitizeDisplayName(
-      params.profile?.displayName ||
-        params.user.displayName ||
-        params.user.email?.split('@')[0]
-    ),
-    carColor: sanitizeHexColor(params.carColor || params.profile?.carColor),
-    seed: sanitizeSeedForFirestore(params.seed),
+    playerName,
+    carColor,
+    seed,
     mode: params.mode,
     biome: params.biome,
-    timeMs: Math.round(params.timeMs),
+    timeMs,
     maxSpeed: Math.max(0, Math.round(params.maxSpeed * 10) / 10),
     maxBackwardSpeed: Math.max(
       0,
@@ -309,6 +325,7 @@ export async function submitRaceTime(params: {
     ),
     usedFrenzy: Boolean(params.usedFrenzy),
     isPublic: true as const,
+    hasGhost,
   };
 
   const validationErr = validateRaceTimePayload(payload);
@@ -316,14 +333,55 @@ export async function submitRaceTime(params: {
     throw new Error(validationErr);
   }
 
+  let ghostPayload: {
+    runId: string;
+    playerUid: string;
+    playerName: string;
+    carColor: string;
+    seed: string;
+    timeMs: number;
+    frames: GhostFrame[];
+    isPublic: true;
+  } | null = null;
+
+  if (hasGhost) {
+    ghostPayload = {
+      runId,
+      playerUid: params.user.uid,
+      playerName,
+      carColor,
+      seed,
+      timeMs,
+      frames: preparedFrames,
+      isPublic: true as const,
+    };
+    const ghostValidationErr = validateRaceGhostPayload(ghostPayload);
+    if (ghostValidationErr) {
+      throw new Error(ghostValidationErr);
+    }
+  }
+
   try {
-    await setDoc(doc(db, 'raceTimes', runId), {
+    const batch = writeBatch(db);
+    const ts = serverTimestamp();
+    batch.set(doc(db, 'raceTimes', runId), {
       ...payload,
-      createdAt: serverTimestamp(),
+      createdAt: ts,
     });
+    if (ghostPayload) {
+      batch.set(doc(db, 'raceGhosts', runId), {
+        ...ghostPayload,
+        createdAt: ts,
+      });
+    }
+    await batch.commit();
     return runId;
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+    handleFirestoreError(
+      error,
+      OperationType.CREATE,
+      ghostPayload ? `${path} + raceGhosts/${runId}` : path
+    );
   }
 }
 
@@ -341,8 +399,95 @@ function mapLeaderboardDoc(id: string, data: DocumentData): LeaderboardEntry {
     maxBackwardSpeed: Number(data.maxBackwardSpeed ?? 0),
     usedFrenzy: Boolean(data.usedFrenzy),
     isPublic: Boolean(data.isPublic),
+    hasGhost: Boolean(data.hasGhost),
     createdAtMs: toMs(data.createdAt),
   };
+}
+
+const ghostCache = new Map<string, GhostRecording | null>();
+
+export async function fetchLeaderboardGhost(
+  runId: string
+): Promise<GhostRecording | null> {
+  if (ghostCache.has(runId)) {
+    return ghostCache.get(runId) ?? null;
+  }
+  const path = `raceGhosts/${runId}`;
+  try {
+    const snap = await getDoc(doc(db, 'raceGhosts', runId));
+    if (!snap.exists()) {
+      ghostCache.set(runId, null);
+      return null;
+    }
+    const data = snap.data() as DocumentData;
+    const rawFrames = Array.isArray(data.frames) ? data.frames : [];
+    const frames: GhostFrame[] = rawFrames.map((f: DocumentData) => ({
+      t: Number(f.t ?? 0),
+      x: Number(f.x ?? 0),
+      y: Number(f.y ?? 0),
+      z: Number(f.z ?? 0),
+      yaw: Number(f.yaw ?? 0),
+      pitch: Number(f.pitch ?? 0),
+      roll: Number(f.roll ?? 0),
+      steerAngle: Number(f.steerAngle ?? 0),
+      frenzyMode: Boolean(f.frenzyMode),
+    }));
+    if (frames.length === 0) {
+      ghostCache.set(runId, null);
+      return null;
+    }
+    const recording: GhostRecording = {
+      id: runId,
+      seed: String(data.seed ?? ''),
+      timeMs: Number(data.timeMs ?? 0),
+      carColor: sanitizeHexColor(data.carColor),
+      createdAt: new Date(toMs(data.createdAt)).toISOString(),
+      label: sanitizeDisplayName(data.playerName),
+      frames,
+    };
+    ghostCache.set(runId, recording);
+    return recording;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function fetchTrackLeaderboardGhosts(
+  entries: LeaderboardEntry[],
+  seed: string,
+  currentUserUid: string | null,
+  options?: {
+    pinnedRunId?: string | null;
+    maxGhosts?: number;
+  }
+): Promise<GhostRecording[]> {
+  const targets = selectLeaderboardGhostEntries(
+    entries,
+    seed,
+    currentUserUid,
+    options
+  );
+  if (targets.length === 0) return [];
+
+  const results = await Promise.all(
+    targets.map(async (entry): Promise<GhostRecording | null> => {
+      try {
+        const ghost = await fetchLeaderboardGhost(entry.id);
+        if (!ghost) return null;
+        return {
+          ...ghost,
+          id: entry.id,
+          label: entry.playerName,
+          carColor: entry.carColor,
+          timeMs: entry.timeMs,
+        };
+      } catch {
+        return null;
+      }
+    })
+  );
+
+  return results.filter((g): g is GhostRecording => g !== null);
 }
 
 export function subscribeLeaderboard(

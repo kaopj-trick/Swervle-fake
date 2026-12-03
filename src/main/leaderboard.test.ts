@@ -4,13 +4,17 @@ import {
   filterAndSortLeaderboard,
   formatFirebaseAuthError,
   groupLeaderboardByPlayer,
+  prepareGhostFramesForFirestore,
   sanitizeDisplayName,
   sanitizeHexColor,
   sanitizeSeedForFirestore,
+  selectLeaderboardGhostEntries,
+  validateRaceGhostPayload,
   validateRaceTimePayload,
   validateUserProfilePayload,
   type LeaderboardEntry,
 } from './leaderboard';
+import type { GhostFrame } from './types';
 
 const SAMPLE_ENTRIES: LeaderboardEntry[] = [
   {
@@ -26,6 +30,7 @@ const SAMPLE_ENTRIES: LeaderboardEntry[] = [
     maxBackwardSpeed: 0,
     usedFrenzy: false,
     isPublic: true,
+    hasGhost: true,
     createdAtMs: 1000,
   },
   {
@@ -41,6 +46,7 @@ const SAMPLE_ENTRIES: LeaderboardEntry[] = [
     maxBackwardSpeed: 118,
     usedFrenzy: true,
     isPublic: true,
+    hasGhost: true,
     createdAtMs: 2000,
   },
   {
@@ -56,6 +62,7 @@ const SAMPLE_ENTRIES: LeaderboardEntry[] = [
     maxBackwardSpeed: 90,
     usedFrenzy: true,
     isPublic: true,
+    hasGhost: true,
     createdAtMs: 3000,
   },
   {
@@ -71,6 +78,7 @@ const SAMPLE_ENTRIES: LeaderboardEntry[] = [
     maxBackwardSpeed: 0,
     usedFrenzy: false,
     isPublic: true,
+    hasGhost: false,
     createdAtMs: 4000,
   },
 ];
@@ -167,6 +175,7 @@ test('sanitizers and blueprint validators reject invalid/dirty payloads', () => 
       maxBackwardSpeed: 120,
       usedFrenzy: true,
       isPublic: true,
+      hasGhost: true,
     }),
     null
   );
@@ -185,4 +194,104 @@ test('formatFirebaseAuthError produces actionable messages for common auth failu
 
   const closedMsg = formatFirebaseAuthError({ code: 'auth/popup-closed-by-user' });
   assert.ok(closedMsg.toLowerCase().includes('closed'));
+});
+
+test('prepareGhostFramesForFirestore downsamples cleanly while preserving endpoints and validateRaceGhostPayload checks bounds', () => {
+  const frames: GhostFrame[] = Array.from({ length: 1500 }, (_, i) => ({
+    t: i * 0.05,
+    x: i * 0.5,
+    y: 1.2345,
+    z: -i * 1.1,
+    yaw: 0.12345,
+    pitch: 0,
+    roll: 0,
+    steerAngle: 0.05,
+    frenzyMode: i > 750,
+  }));
+
+  const prepared = prepareGhostFramesForFirestore(frames, 300);
+  assert.equal(prepared.length, 300);
+  assert.equal(prepared[0].t, 0);
+  assert.equal(prepared[prepared.length - 1].t, frames[frames.length - 1].t);
+  assert.equal(prepared[0].y, 1.23);
+
+  assert.equal(
+    validateRaceGhostPayload({
+      runId: 'run_123',
+      playerUid: 'uid_alice',
+      playerName: 'Alice',
+      carColor: '#EF4444',
+      seed: 'DAILY-2026-12-02',
+      timeMs: 14933,
+      frames: prepared,
+      isPublic: true,
+    }),
+    null
+  );
+
+  assert.notEqual(
+    validateRaceGhostPayload({
+      runId: 'run_123',
+      playerUid: 'uid_alice',
+      playerName: 'Alice',
+      carColor: '#EF4444',
+      seed: 'DAILY-2026-12-02',
+      timeMs: 14933,
+      frames: [],
+      isPublic: true,
+    }),
+    null
+  );
+});
+
+test('selectLeaderboardGhostEntries selects fastest distinct other players and respects pinned run', () => {
+  const extra: LeaderboardEntry[] = [
+    ...SAMPLE_ENTRIES,
+    {
+      id: 'run_5',
+      playerUid: 'uid_carol',
+      playerName: 'Carol',
+      carColor: '#F59E0B',
+      seed: 'DAILY-2026-12-02',
+      mode: 'daily',
+      biome: 'canyon',
+      timeMs: 16200,
+      maxSpeed: 90,
+      maxBackwardSpeed: 0,
+      usedFrenzy: false,
+      isPublic: true,
+      hasGhost: false, // no ghost recorded
+      createdAtMs: 5000,
+    },
+  ];
+
+  // Signed in as Alice -> selects Bob (Carol has hasGhost: false, Alice is excluded)
+  const forAlice = selectLeaderboardGhostEntries(
+    extra,
+    'DAILY-2026-12-02',
+    'uid_alice'
+  );
+  assert.deepEqual(
+    forAlice.map((e) => e.id),
+    ['run_2']
+  );
+
+  // Guest (null uid) -> selects fastest distinct players: Bob (run_2) and Alice (run_3, faster than run_1)
+  const forGuest = selectLeaderboardGhostEntries(extra, 'DAILY-2026-12-02', null);
+  assert.deepEqual(
+    forGuest.map((e) => e.id),
+    ['run_2', 'run_3']
+  );
+
+  // Pinned specific run (run_1) puts Alice's slower run first instead of run_3
+  const withPinned = selectLeaderboardGhostEntries(
+    extra,
+    'DAILY-2026-12-02',
+    null,
+    { pinnedRunId: 'run_1' }
+  );
+  assert.deepEqual(
+    withPinned.map((e) => e.id),
+    ['run_1', 'run_2']
+  );
 });

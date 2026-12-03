@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  Ghost,
   LogIn,
   Play,
   RefreshCw,
@@ -22,9 +23,11 @@ interface LeaderboardModalProps {
   loading: boolean;
   error: string | null;
   user: User | null;
+  pinnedGhostRunId?: string | null;
   onRefresh: () => void;
   onSignIn: () => Promise<void>;
   onPlaySeed: (seed: string) => void;
+  onRaceGhost: (entry: LeaderboardEntry) => void;
   onClose: () => void;
 }
 
@@ -43,9 +46,11 @@ export function LeaderboardModal({
   loading,
   error,
   user,
+  pinnedGhostRunId = null,
   onRefresh,
   onSignIn,
   onPlaySeed,
+  onRaceGhost,
   onClose,
 }: LeaderboardModalProps) {
   const [scope, setScope] = useState<ScopeMode>('track');
@@ -113,7 +118,7 @@ export function LeaderboardModal({
                 Leaderboard
               </h2>
               <p className="text-xs text-slate-400 mt-1">
-                Every recorded time of each player across tracks.
+                Every recorded time of each player. Race any saved ghost directly.
               </p>
             </div>
           </div>
@@ -327,11 +332,24 @@ export function LeaderboardModal({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3 shrink-0">
+                    <div className="flex items-center gap-2.5 shrink-0">
                       <span className="font-mono-tabular text-base sm:text-lg font-bold text-amber-400">
                         {formatRaceTime(entry.timeMs)}
                       </span>
-                      {entry.seed !== currentSeed && (
+                      {entry.hasGhost ? (
+                        <button
+                          type="button"
+                          onClick={() => onRaceGhost(entry)}
+                          className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold transition-colors whitespace-nowrap ${
+                            pinnedGhostRunId === entry.id
+                              ? 'bg-cyan-500 text-slate-950'
+                              : 'bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300'
+                          }`}
+                        >
+                          <Ghost className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Race Ghost</span>
+                        </button>
+                      ) : entry.seed !== currentSeed ? (
                         <button
                           type="button"
                           onClick={() => onPlaySeed(entry.seed)}
@@ -340,7 +358,7 @@ export function LeaderboardModal({
                           <Play className="w-3 h-3 fill-current" aria-hidden="true" />
                           <span>Race</span>
                         </button>
-                      )}
+                      ) : null}
                     </div>
                   </div>
                 );
@@ -391,29 +409,62 @@ export function LeaderboardModal({
 
                   {/* Every time recorded by this player */}
                   <div className="flex flex-wrap gap-1.5 pl-6">
-                    {player.runs.map((run, rIdx) => (
-                      <div
-                        key={run.id}
-                        className="px-2.5 py-1 rounded bg-slate-950 border border-slate-800 flex items-center gap-1.5 text-xs"
-                      >
-                        <span className="text-slate-500 font-mono-tabular">
-                          {rIdx + 1}.
-                        </span>
-                        <span className="font-mono-tabular font-semibold text-slate-100">
-                          {formatRaceTime(run.timeMs)}
-                        </span>
-                        {scope === 'all' && (
-                          <span className="text-[11px] text-slate-400 font-mono-tabular">
-                            ({run.seed})
+                    {player.runs.map((run, rIdx) => {
+                      const canRaceGhost = Boolean(run.hasGhost);
+                      return canRaceGhost ? (
+                        <button
+                          key={run.id}
+                          type="button"
+                          onClick={() => onRaceGhost(run)}
+                          title="Race against this ghost"
+                          className={`px-2.5 py-1 rounded border flex items-center gap-1.5 text-xs transition-colors ${
+                            pinnedGhostRunId === run.id
+                              ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                              : 'bg-slate-950 hover:bg-slate-800 border-slate-800 hover:border-cyan-500/50'
+                          }`}
+                        >
+                          <span className="text-slate-500 font-mono-tabular">
+                            {rIdx + 1}.
                           </span>
-                        )}
-                        {run.usedFrenzy && (
-                          <span className="text-[10px] text-cyan-400 font-bold">
-                            F
+                          <span className="font-mono-tabular font-semibold text-slate-100">
+                            {formatRaceTime(run.timeMs)}
                           </span>
-                        )}
-                      </div>
-                    ))}
+                          {scope === 'all' && (
+                            <span className="text-[11px] text-slate-400 font-mono-tabular">
+                              ({run.seed})
+                            </span>
+                          )}
+                          {run.usedFrenzy && (
+                            <span className="text-[10px] text-cyan-400 font-bold">
+                              F
+                            </span>
+                          )}
+                          <Ghost className="w-3 h-3 text-cyan-400" aria-hidden="true" />
+                        </button>
+                      ) : (
+                        <div
+                          key={run.id}
+                          className="px-2.5 py-1 rounded bg-slate-950 border border-slate-800 flex items-center gap-1.5 text-xs"
+                        >
+                          <span className="text-slate-500 font-mono-tabular">
+                            {rIdx + 1}.
+                          </span>
+                          <span className="font-mono-tabular font-semibold text-slate-100">
+                            {formatRaceTime(run.timeMs)}
+                          </span>
+                          {scope === 'all' && (
+                            <span className="text-[11px] text-slate-400 font-mono-tabular">
+                              ({run.seed})
+                            </span>
+                          )}
+                          {run.usedFrenzy && (
+                            <span className="text-[10px] text-cyan-400 font-bold">
+                              F
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               );

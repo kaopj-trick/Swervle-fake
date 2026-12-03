@@ -80,6 +80,7 @@ service cloud.firestore {
           'maxBackwardSpeed',
           'usedFrenzy',
           'isPublic',
+          'hasGhost',
           'createdAt'
         ])
         && isValidId(data.playerUid)
@@ -103,6 +104,67 @@ service cloud.firestore {
         && data.maxBackwardSpeed >= 0
         && data.maxBackwardSpeed <= 50000
         && data.usedFrenzy is bool
+        && data.isPublic is bool
+        && data.isPublic == true
+        && (!('hasGhost' in data) || data.hasGhost is bool)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidGhostFrame(frame) {
+      return frame is map
+        && frame.keys().hasAll(['t', 'x', 'y', 'z', 'yaw', 'pitch', 'roll', 'steerAngle', 'frenzyMode'])
+        && frame.keys().hasOnly(['t', 'x', 'y', 'z', 'yaw', 'pitch', 'roll', 'steerAngle', 'frenzyMode'])
+        && frame.t is number && frame.t >= 0 && frame.t <= 36000
+        && frame.x is number
+        && frame.y is number
+        && frame.z is number
+        && frame.yaw is number
+        && frame.pitch is number
+        && frame.roll is number
+        && frame.steerAngle is number
+        && frame.frenzyMode is bool;
+    }
+
+    function isValidRaceGhost(data) {
+      return data.keys().hasAll([
+          'runId',
+          'playerUid',
+          'playerName',
+          'carColor',
+          'seed',
+          'timeMs',
+          'frames',
+          'isPublic',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'runId',
+          'playerUid',
+          'playerName',
+          'carColor',
+          'seed',
+          'timeMs',
+          'frames',
+          'isPublic',
+          'createdAt'
+        ])
+        && isValidId(data.runId)
+        && isValidId(data.playerUid)
+        && data.playerName is string
+        && data.playerName.size() >= 1
+        && data.playerName.size() <= 32
+        && isHexColor(data.carColor)
+        && data.seed is string
+        && data.seed.size() >= 1
+        && data.seed.size() <= 64
+        && data.seed.matches('^[a-zA-Z0-9_\\- ]+$')
+        && data.timeMs is number
+        && data.timeMs > 0
+        && data.timeMs <= 36000000
+        && data.frames is list
+        && data.frames.size() >= 1
+        && data.frames.size() <= 1200
+        && isValidGhostFrame(data.frames[0])
         && data.isPublic is bool
         && data.isPublic == true
         && data.createdAt is timestamp;
@@ -138,6 +200,24 @@ service cloud.firestore {
         && incoming().playerUid == request.auth.uid
         && incoming().isPublic == true
         && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // Global Leaderboard Ghosts (atomic 1:1 replay frames linked to raceTimes/{runId}, immutable)
+    match /raceGhosts/{runId} {
+      allow get: if isValidId(runId) && existing().isPublic == true;
+      allow list: if existing().isPublic == true;
+      allow create: if isVerifiedUser()
+        && isValidId(runId)
+        && isValidRaceGhost(incoming())
+        && incoming().runId == runId
+        && incoming().playerUid == request.auth.uid
+        && incoming().isPublic == true
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/raceTimes/$(runId))
+        && getAfter(/databases/$(database)/documents/raceTimes/$(runId)).data.playerUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/raceTimes/$(runId)).data.seed == incoming().seed;
       allow update: if false;
       allow delete: if false;
     }

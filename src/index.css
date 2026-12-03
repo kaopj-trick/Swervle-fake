@@ -1,6 +1,13 @@
 @import "tailwindcss";
 
 @layer base {
+  *,
+  *::before,
+  *::after {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
   html,
   body,
   #root {
@@ -9,8 +16,21 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
+    overscroll-behavior: none;
     font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
     touch-action: none;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  [data-testid="touch-controls"],
+  [data-testid="touch-controls"] *,
+  [data-testid="race-canvas"] {
+    touch-action: none;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
   }
 }
 

@@ -157,7 +157,7 @@ export function ResultsModal({
                 )}
                 {submissionStatus === 'submitted' && (
                   <span className="text-emerald-400 font-semibold">
-                    Posted to leaderboard as {signedInName}
+                    Time &amp; ghost posted to leaderboard as {signedInName}
                   </span>
                 )}
                 {submissionStatus === 'error' && (

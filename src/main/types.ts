@@ -165,10 +165,12 @@ export interface GhostFrame {
 }
 
 export interface GhostRecording {
+  id?: string;
   seed: string;
   timeMs: number;
   carColor: string;
   createdAt: string;
+  label?: string;
   frames: GhostFrame[];
 }
 

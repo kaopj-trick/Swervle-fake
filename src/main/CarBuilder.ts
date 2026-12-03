@@ -356,21 +356,76 @@ export function applyGarageToRig(rig: CarVisualRig, cfg: GarageConfig): void {
   }
 }
 
+function createGhostLabelTexture(
+  label: string,
+  accentHex: string
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.clearRect(0, 0, 256, 64);
+
+  // Dark pill background
+  const r = 16;
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.84)';
+  ctx.beginPath();
+  ctx.moveTo(r + 8, 8);
+  ctx.lineTo(248 - r, 8);
+  ctx.quadraticCurveTo(248, 8, 248, 8 + r);
+  ctx.lineTo(248, 56 - r);
+  ctx.quadraticCurveTo(248, 56, 248 - r, 56);
+  ctx.lineTo(r + 8, 56);
+  ctx.quadraticCurveTo(8, 56, 8, 56 - r);
+  ctx.lineTo(8, 8 + r);
+  ctx.quadraticCurveTo(8, 8, r + 8, 8);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = accentHex;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // Colored driver dot
+  ctx.fillStyle = accentHex;
+  ctx.beginPath();
+  ctx.arc(30, 32, 8, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Driver label
+  ctx.fillStyle = '#F8FAFC';
+  ctx.font = 'bold 24px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  const text = label.trim().slice(0, 14) || 'Ghost';
+  ctx.fillText(text, 48, 33, 188);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 /**
- * Builds a translucent non-colliding ghost vehicle silhouette.
+ * Builds a translucent non-colliding ghost vehicle silhouette with an optional floating nametag.
  */
-export function buildGhostCar(color = '#06B6D4'): {
+export function buildGhostCar(
+  color = '#06B6D4',
+  label?: string
+): {
   group: THREE.Group;
   setColor: (hex: string) => void;
+  setLabel: (nextLabel?: string) => void;
   dispose: () => void;
 } {
   const group = new THREE.Group();
+  let currentColor = color;
   const mat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(color),
     emissive: new THREE.Color(color),
-    emissiveIntensity: 0.35,
+    emissiveIntensity: 0.38,
     transparent: true,
-    opacity: 0.4,
+    opacity: 0.44,
     depthWrite: false,
     roughness: 0.25,
   });
@@ -398,13 +453,51 @@ export function buildGhostCar(color = '#06B6D4'): {
   }
   group.add(body, cabin);
 
+  let labelTex: THREE.CanvasTexture | null = null;
+  let labelMat: THREE.SpriteMaterial | null = null;
+  let labelSprite: THREE.Sprite | null = null;
+
+  const applyLabel = (nextLabel?: string) => {
+    if (labelSprite) {
+      group.remove(labelSprite);
+      labelSprite = null;
+    }
+    if (labelMat) {
+      labelMat.dispose();
+      labelMat = null;
+    }
+    if (labelTex) {
+      labelTex.dispose();
+      labelTex = null;
+    }
+    const cleaned = nextLabel?.trim();
+    if (!cleaned) return;
+    labelTex = createGhostLabelTexture(cleaned, currentColor);
+    labelMat = new THREE.SpriteMaterial({
+      map: labelTex,
+      transparent: true,
+      depthWrite: false,
+    });
+    labelSprite = new THREE.Sprite(labelMat);
+    labelSprite.position.set(0, 2.25, 0);
+    labelSprite.scale.set(3.4, 0.85, 1);
+    group.add(labelSprite);
+  };
+
+  if (label) {
+    applyLabel(label);
+  }
+
   return {
     group,
     setColor: (hex: string) => {
+      currentColor = hex;
       mat.color.set(hex);
       mat.emissive.set(hex);
     },
+    setLabel: applyLabel,
     dispose: () => {
+      applyLabel(undefined);
       bodyGeo.dispose();
       cabinGeo.dispose();
       wheelGeo.dispose();

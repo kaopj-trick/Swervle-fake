@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { validateRaceTimePayload, validateUserProfilePayload } from './src/main/leaderboard';
+import {
+  validateRaceGhostPayload,
+  validateRaceTimePayload,
+  validateUserProfilePayload,
+} from './src/main/leaderboard';
 
 const rulesText = fs.readFileSync('firestore.rules', 'utf8');
 const blueprint = JSON.parse(fs.readFileSync('firebase-blueprint.json', 'utf8'));
@@ -12,6 +16,7 @@ test('firestore.rules enforces default-deny safety net, Eight Pillars, and all b
   assert.ok(rulesText.includes('request.auth.token.email_verified == true'));
   assert.ok(rulesText.includes('isValidUserProfile(incoming())'));
   assert.ok(rulesText.includes('isValidRaceTimeEntry(incoming())'));
+  assert.ok(rulesText.includes('isValidRaceGhost(incoming())'));
   assert.ok(rulesText.includes('allow list: if false;'));
   assert.ok(rulesText.includes('allow list: if existing().isPublic == true;'));
   assert.ok(rulesText.includes('allow update: if false;\n      allow delete: if false;'));
@@ -76,6 +81,21 @@ test('Dirty Dozen payload constraints reject spoofing, shadow fields, negative t
       maxSpeed: 80,
       maxBackwardSpeed: 0,
       usedFrenzy: false,
+      isPublic: true,
+    }),
+    null
+  );
+
+  // Ghost array poisoning (empty or >1200 frames)
+  assert.notEqual(
+    validateRaceGhostPayload({
+      runId: 'run_1',
+      playerUid: 'uid1',
+      playerName: 'Driver',
+      carColor: '#EF4444',
+      seed: 'DAILY-2026-12-02',
+      timeMs: 14000,
+      frames: [],
       isPublic: true,
     }),
     null

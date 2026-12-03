@@ -9,6 +9,8 @@ interface RaceHudProps {
   personalBestMs: number | null;
   cameraMode: CameraMode;
   showGhost: boolean;
+  activeGhostCount?: number;
+  activeGhostTarget?: string | null;
   speedUnit: 'u' | 'kmh';
   checkpointBanner: string | null;
   onRecover: () => void;
@@ -30,6 +32,8 @@ export function RaceHud({
   personalBestMs,
   cameraMode,
   showGhost,
+  activeGhostCount = 0,
+  activeGhostTarget = null,
   speedUnit,
   checkpointBanner,
   onRecover,
@@ -84,6 +88,19 @@ export function RaceHud({
                 <span aria-hidden="true">·</span>
                 <span className="font-mono-tabular text-emerald-400 whitespace-nowrap">
                   Best {formatRaceTime(personalBestMs)}
+                </span>
+              </>
+            )}
+            {showGhost && activeGhostCount > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span
+                  className="font-mono-tabular text-cyan-300 whitespace-nowrap"
+                  data-testid="hud-ghost-count"
+                >
+                  {activeGhostTarget
+                    ? `vs ${activeGhostTarget}`
+                    : `${activeGhostCount} ${activeGhostCount === 1 ? 'Ghost' : 'Ghosts'}`}
                 </span>
               </>
             )}

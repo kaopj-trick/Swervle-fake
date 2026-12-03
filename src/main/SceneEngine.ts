@@ -119,8 +119,10 @@ export class SceneEngine {
   private track: TrackData;
   private builtTrack: BuiltTrackScene | null = null;
   private carRig: CarVisualRig;
-  private ghostRig: ReturnType<typeof buildGhostCar>;
-  private ghostRecording: GhostRecording | null = null;
+  private ghostSlots: {
+    recording: GhostRecording;
+    rig: ReturnType<typeof buildGhostCar>;
+  }[] = [];
 
   private vehicle: VehicleState;
   private session: RaceSessionState;
@@ -196,6 +198,7 @@ export class SceneEngine {
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.touchAction = 'none';
     this.renderer.domElement.setAttribute('data-testid', 'race-canvas');
     container.appendChild(this.renderer.domElement);
 
@@ -241,13 +244,9 @@ export class SceneEngine {
     rimLight.position.set(-50, 30, -60);
     this.scene.add(rimLight);
 
-    // Car & Ghost
+    // Car
     this.carRig = buildPlayerCar(garage);
     this.scene.add(this.carRig.root);
-
-    this.ghostRig = buildGhostCar('#06B6D4');
-    this.ghostRig.group.visible = false;
-    this.scene.add(this.ghostRig.group);
 
     // Pooled drift / Frenzy particle InstancedMesh
     const pGeo = new THREE.DodecahedronGeometry(0.35, 0);
@@ -315,7 +314,21 @@ export class SceneEngine {
       'webglcontextrestored',
       this.handleContextRestored
     );
+    this.renderer.domElement.addEventListener(
+      'gesturestart',
+      this.handlePreventCanvasZoom,
+      { passive: false }
+    );
+    this.renderer.domElement.addEventListener(
+      'dblclick',
+      this.handlePreventCanvasZoom,
+      { passive: false }
+    );
   }
+
+  private handlePreventCanvasZoom = (e: Event): void => {
+    e.preventDefault();
+  };
 
   private handleContextLost = (e: Event): void => {
     e.preventDefault();
@@ -392,9 +405,16 @@ export class SceneEngine {
     this.sound.unlock();
   }
 
-  loadTrack(track: TrackData, ghost: GhostRecording | null): void {
+  loadTrack(
+    track: TrackData,
+    ghosts: GhostRecording[] | GhostRecording | null
+  ): void {
     this.track = track;
-    this.ghostRecording = ghost;
+    if (Array.isArray(ghosts)) {
+      this.setGhostRecordings(ghosts);
+    } else {
+      this.setGhostRecordings(ghosts ? [ghosts] : []);
+    }
     this.rebuildTrackMesh();
     this.resetRun();
   }
@@ -479,16 +499,32 @@ export class SceneEngine {
   }
 
   setGhostRecording(ghost: GhostRecording | null): void {
-    this.ghostRecording = ghost;
-    if (ghost) {
-      this.ghostRig.setColor(ghost.carColor || '#06B6D4');
+    this.setGhostRecordings(ghost ? [ghost] : []);
+  }
+
+  setGhostRecordings(ghosts: GhostRecording[]): void {
+    for (const slot of this.ghostSlots) {
+      this.scene.remove(slot.rig.group);
+      slot.rig.dispose();
+    }
+    this.ghostSlots = [];
+
+    for (const rec of ghosts.slice(0, 6)) {
+      if (!rec.frames || rec.frames.length === 0) continue;
+      const color = rec.carColor || '#06B6D4';
+      const rig = buildGhostCar(color, rec.label);
+      rig.group.visible = false;
+      this.scene.add(rig.group);
+      this.ghostSlots.push({ recording: rec, rig });
     }
   }
 
   setShowGhost(show: boolean): void {
     this.showGhost = show;
     if (!show) {
-      this.ghostRig.group.visible = false;
+      for (const slot of this.ghostSlots) {
+        slot.rig.group.visible = false;
+      }
     }
   }
 
@@ -660,27 +696,26 @@ export class SceneEngine {
     this.sunTarget.position.set(v.x, v.y, v.z);
     this.sunTarget.updateMatrixWorld();
 
-    // Update Ghost Car
-    if (
+    // Update Ghost Cars
+    const showGhostsNow =
       this.gameMode === 'playing' &&
       this.showGhost &&
-      this.ghostRecording &&
-      this.session.status === 'racing'
-    ) {
-      const gf = sampleGhostAtTime(
-        this.ghostRecording,
-        this.session.elapsedMs / 1000
-      );
-      if (gf) {
-        this.ghostRig.group.visible = true;
-        this.ghostRig.group.position.set(gf.x, gf.y, gf.z);
-        this.ghostRig.group.rotation.order = 'YXZ';
-        this.ghostRig.group.rotation.set(gf.pitch, gf.yaw, gf.roll);
-      } else {
-        this.ghostRig.group.visible = false;
+      this.session.status === 'racing';
+    const elapsedSec = this.session.elapsedMs / 1000;
+    for (const slot of this.ghostSlots) {
+      if (!showGhostsNow) {
+        slot.rig.group.visible = false;
+        continue;
       }
-    } else {
-      this.ghostRig.group.visible = false;
+      const gf = sampleGhostAtTime(slot.recording, elapsedSec);
+      if (gf) {
+        slot.rig.group.visible = true;
+        slot.rig.group.position.set(gf.x, gf.y, gf.z);
+        slot.rig.group.rotation.order = 'YXZ';
+        slot.rig.group.rotation.set(gf.pitch, gf.yaw, gf.roll);
+      } else {
+        slot.rig.group.visible = false;
+      }
     }
   }
 
@@ -1000,11 +1035,22 @@ export class SceneEngine {
       'webglcontextrestored',
       this.handleContextRestored
     );
+    this.renderer.domElement.removeEventListener(
+      'gesturestart',
+      this.handlePreventCanvasZoom
+    );
+    this.renderer.domElement.removeEventListener(
+      'dblclick',
+      this.handlePreventCanvasZoom
+    );
 
     this.sound.dispose();
     this.builtTrack?.dispose();
     this.carRig.dispose();
-    this.ghostRig.dispose();
+    for (const slot of this.ghostSlots) {
+      slot.rig.dispose();
+    }
+    this.ghostSlots = [];
     this.particleMesh.geometry.dispose();
     (this.particleMesh.material as THREE.Material).dispose();
     this.renderer.dispose();

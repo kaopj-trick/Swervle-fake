@@ -84,6 +84,9 @@
         "isPublic": {
           "type": "boolean"
         },
+        "hasGhost": {
+          "type": "boolean"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -103,6 +106,67 @@
         "isPublic",
         "createdAt"
       ]
+    },
+    "RaceGhost": {
+      "title": "RaceGhost",
+      "description": "Immutable replay frame recording linked 1:1 to a public leaderboard run so other players can race against it.",
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "carColor": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "seed": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\- ]+$"
+        },
+        "timeMs": {
+          "type": "number"
+        },
+        "frames": {
+          "type": "array",
+          "description": "Downsampled ghost pose frames (t, x, y, z, yaw, pitch, roll, steerAngle, frenzyMode)."
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "runId",
+        "playerUid",
+        "playerName",
+        "carColor",
+        "seed",
+        "timeMs",
+        "frames",
+        "isPublic",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -117,6 +181,12 @@
         "$ref": "#/entities/RaceTimeEntry"
       },
       "description": "Leaderboard entries storing every completed race time of each player."
+    },
+    "/raceGhosts/{runId}": {
+      "schema": {
+        "$ref": "#/entities/RaceGhost"
+      },
+      "description": "Public replay ghost recordings linked to leaderboard raceTimes runs."
     }
   }
 }

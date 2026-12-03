@@ -14,6 +14,7 @@ import { TrackPreviewModal } from './components/TrackPreviewModal';
 import {
   ensureAndLoadUserProfile,
   fetchLeaderboardOnce,
+  fetchTrackLeaderboardGhosts,
   signInWithGoogle,
   signOutAccount,
   submitRaceTime,
@@ -127,6 +128,8 @@ export default function App() {
   >('idle');
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [showPostRaceLeaderboard, setShowPostRaceLeaderboard] = useState(false);
+  const [pinnedGhostRunId, setPinnedGhostRunId] = useState<string | null>(null);
+  const [trackGhosts, setTrackGhosts] = useState<GhostRecording[]>([]);
 
   const [telemetry, setTelemetry] = useState<HudTelemetry>({
     elapsedMs: 0,
@@ -243,6 +246,54 @@ export default function App() {
     return () => unsub();
   }, [authReady, user]);
 
+  // Load public leaderboard entries once on boot for signed-out guests so opponent ghosts work immediately
+  const initialGuestFetchDoneRef = useRef(false);
+  useEffect(() => {
+    if (!authReady || user || initialGuestFetchDoneRef.current) return;
+    initialGuestFetchDoneRef.current = true;
+    void refreshLeaderboard();
+  }, [authReady, user, refreshLeaderboard]);
+
+  // Sync local PB ghost + top other players' leaderboard ghosts for the active track
+  useEffect(() => {
+    let cancelled = false;
+    const localPb = getBestGhostForSeed(track.seed);
+    const localTagged: GhostRecording[] = localPb
+      ? [
+          {
+            ...localPb,
+            label: profile?.displayName ? `${profile.displayName} (PB)` : 'YOU (PB)',
+          },
+        ]
+      : [];
+
+    setTrackGhosts(localTagged);
+    engineRef.current?.setGhostRecordings(localTagged);
+
+    void fetchTrackLeaderboardGhosts(
+      leaderboardEntries,
+      track.seed,
+      user?.uid ?? null,
+      { pinnedRunId: pinnedGhostRunId, maxGhosts: 4 }
+    ).then((remoteGhosts) => {
+      if (cancelled) return;
+      const combined = [...remoteGhosts, ...localTagged];
+      setTrackGhosts(combined);
+      engineRef.current?.setGhostRecordings(combined);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    track.seed,
+    leaderboardEntries,
+    user?.uid,
+    pinnedGhostRunId,
+    records,
+    profile?.displayName,
+  ]);
+
   // Sync document.body.dataset.state
   useEffect(() => {
     document.body.dataset.state = gameState;
@@ -269,6 +320,7 @@ export default function App() {
           maxBackwardSpeed: payload.maxBackwardSpeed,
           usedFrenzy: payload.usedFrenzy,
           carColor: garageRef.current.bodyColor,
+          ghostFrames: payload.ghost.frames,
         });
         setSubmissionStatus('submitted');
       } catch (err) {
@@ -360,12 +412,16 @@ export default function App() {
     };
   }, [autostart, handleCheckpointPass, handleRaceFinish, initialTrack]);
 
+  const trackGhostsRef = useRef<GhostRecording[]>([]);
+  trackGhostsRef.current = trackGhosts;
+
   const switchTrack = useCallback((nextTrack: TrackData) => {
     setTrack(nextTrack);
+    setPinnedGhostRunId(null);
     const best = getPersonalBestForSeed(nextTrack.seed)?.timeMs ?? null;
     setPersonalBestMs(best);
     const ghost = getBestGhostForSeed(nextTrack.seed);
-    engineRef.current?.loadTrack(nextTrack, ghost);
+    engineRef.current?.loadTrack(nextTrack, ghost ? [ghost] : []);
   }, []);
 
   const startRace = useCallback(() => {
@@ -377,9 +433,12 @@ export default function App() {
     setShowPostRaceLeaderboard(false);
     setCheckpointBanner(null);
     engineRef.current?.unlockAudio();
-    engineRef.current?.setGhostRecording(
-      getBestGhostForSeed(trackRef.current.seed)
-    );
+    if (trackGhostsRef.current.length > 0) {
+      engineRef.current?.setGhostRecordings(trackGhostsRef.current);
+    } else {
+      const pb = getBestGhostForSeed(trackRef.current.seed);
+      engineRef.current?.setGhostRecordings(pb ? [pb] : []);
+    }
     engineRef.current?.resetRun();
     engineRef.current?.setGameMode('playing');
     setGameState('playing');
@@ -394,9 +453,12 @@ export default function App() {
     setShowPostRaceLeaderboard(false);
     setCheckpointBanner(null);
     engineRef.current?.unlockAudio();
-    engineRef.current?.setGhostRecording(
-      getBestGhostForSeed(trackRef.current.seed)
-    );
+    if (trackGhostsRef.current.length > 0) {
+      engineRef.current?.setGhostRecordings(trackGhostsRef.current);
+    } else {
+      const pb = getBestGhostForSeed(trackRef.current.seed);
+      engineRef.current?.setGhostRecordings(pb ? [pb] : []);
+    }
     engineRef.current?.resetRun();
     engineRef.current?.setGameMode('playing');
     setGameState('playing');
@@ -594,6 +656,23 @@ export default function App() {
     }
   };
 
+  const handleRaceLeaderboardGhost = (entry: LeaderboardEntry) => {
+    if (entry.seed !== trackRef.current.seed) {
+      const nextTrack = generateTrack(entry.seed, 'seeded');
+      setTrack(nextTrack);
+      const best = getPersonalBestForSeed(nextTrack.seed)?.timeMs ?? null;
+      setPersonalBestMs(best);
+      const pb = getBestGhostForSeed(nextTrack.seed);
+      engineRef.current?.loadTrack(nextTrack, pb ? [pb] : []);
+    }
+    setPinnedGhostRunId(entry.id);
+    if (!showGhostRef.current) {
+      setShowGhost(true);
+      engineRef.current?.setShowGhost(true);
+    }
+    startRace();
+  };
+
   const handleSettingsChange = (next: GameSettings) => {
     setSettings(next);
     saveSettings(next);
@@ -618,6 +697,10 @@ export default function App() {
     gameState === 'playing' &&
     (settings.touchControls === 'on' ||
       (settings.touchControls === 'auto' && isTouchDevice));
+
+  const pinnedGhostEntry = pinnedGhostRunId
+    ? leaderboardEntries.find((e) => e.id === pinnedGhostRunId) ?? null
+    : null;
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-slate-950">
@@ -678,12 +761,14 @@ export default function App() {
           loading={leaderboardLoading}
           error={leaderboardError}
           user={user}
+          pinnedGhostRunId={pinnedGhostRunId}
           onRefresh={() => void refreshLeaderboard()}
           onSignIn={handleSignIn}
           onPlaySeed={(seed) => {
             switchTrack(generateTrack(seed, 'seeded'));
             startRace();
           }}
+          onRaceGhost={handleRaceLeaderboardGhost}
           onClose={() => setSubModal(null)}
         />
       )}
@@ -744,6 +829,8 @@ export default function App() {
             personalBestMs={personalBestMs}
             cameraMode={cameraMode}
             showGhost={showGhost}
+            activeGhostCount={trackGhosts.length}
+            activeGhostTarget={pinnedGhostEntry?.playerName ?? null}
             speedUnit={settings.speedUnit}
             checkpointBanner={checkpointBanner}
             onRecover={recoverCheckpoint}
@@ -824,12 +911,14 @@ export default function App() {
           loading={leaderboardLoading}
           error={leaderboardError}
           user={user}
+          pinnedGhostRunId={pinnedGhostRunId}
           onRefresh={() => void refreshLeaderboard()}
           onSignIn={handleSignIn}
           onPlaySeed={(seed) => {
             switchTrack(generateTrack(seed, 'seeded'));
             startRace();
           }}
+          onRaceGhost={handleRaceLeaderboardGhost}
           onClose={() => setShowPostRaceLeaderboard(false)}
         />
       )}

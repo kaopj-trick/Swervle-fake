@@ -1,4 +1,4 @@
-import type { BiomeType, MapMode } from './types';
+import type { BiomeType, GhostFrame, MapMode } from './types';
 
 export const BLUEPRINT_LIMITS = {
   UID_MAX: 128,
@@ -10,6 +10,8 @@ export const BLUEPRINT_LIMITS = {
   SEED_REGEX: /^[a-zA-Z0-9_\- ]+$/,
   TIME_MS_MAX: 36_000_000,
   SPEED_MAX: 50_000,
+  GHOST_FRAMES_MAX: 1200,
+  GHOST_FRAMES_UPLOAD_TARGET: 900,
 } as const;
 
 export interface UserProfile {
@@ -33,6 +35,7 @@ export interface LeaderboardEntry {
   maxBackwardSpeed: number;
   usedFrenzy: boolean;
   isPublic: boolean;
+  hasGhost?: boolean;
   createdAtMs: number;
 }
 
@@ -85,6 +88,75 @@ export interface RaceTimeWritePayload {
   maxBackwardSpeed: number;
   usedFrenzy: boolean;
   isPublic: true;
+  hasGhost?: boolean;
+}
+
+export interface RaceGhostWritePayload {
+  runId: string;
+  playerUid: string;
+  playerName: string;
+  carColor: string;
+  seed: string;
+  timeMs: number;
+  frames: GhostFrame[];
+  isPublic: true;
+}
+
+function roundNum(val: number, factor: number): number {
+  return Math.round(val * factor) / factor;
+}
+
+function sanitizeGhostFrame(frame: GhostFrame): GhostFrame | null {
+  if (
+    !Number.isFinite(frame.t) ||
+    frame.t < 0 ||
+    frame.t > 36000 ||
+    !Number.isFinite(frame.x) ||
+    !Number.isFinite(frame.y) ||
+    !Number.isFinite(frame.z) ||
+    !Number.isFinite(frame.yaw) ||
+    !Number.isFinite(frame.pitch) ||
+    !Number.isFinite(frame.roll) ||
+    !Number.isFinite(frame.steerAngle)
+  ) {
+    return null;
+  }
+  return {
+    t: roundNum(frame.t, 1000),
+    x: roundNum(frame.x, 100),
+    y: roundNum(frame.y, 100),
+    z: roundNum(frame.z, 100),
+    yaw: roundNum(frame.yaw, 1000),
+    pitch: roundNum(frame.pitch, 1000),
+    roll: roundNum(frame.roll, 1000),
+    steerAngle: roundNum(frame.steerAngle, 1000),
+    frenzyMode: Boolean(frame.frenzyMode),
+  };
+}
+
+/**
+ * Compresses and downsamples ghost frames cleanly for Firestore storage while
+ * strictly preserving the start and finish poses and staying within blueprint bounds.
+ */
+export function prepareGhostFramesForFirestore(
+  frames: GhostFrame[],
+  maxFrames: number = BLUEPRINT_LIMITS.GHOST_FRAMES_UPLOAD_TARGET
+): GhostFrame[] {
+  const cap = Math.max(2, Math.min(BLUEPRINT_LIMITS.GHOST_FRAMES_MAX, maxFrames));
+  const clean: GhostFrame[] = [];
+  for (const f of frames) {
+    const sf = sanitizeGhostFrame(f);
+    if (sf) clean.push(sf);
+  }
+  if (clean.length <= cap) return clean;
+
+  const sampled: GhostFrame[] = [];
+  const lastIdx = clean.length - 1;
+  for (let i = 0; i < cap; i++) {
+    const idx = Math.round((i / (cap - 1)) * lastIdx);
+    sampled.push(clean[idx]);
+  }
+  return sampled;
 }
 
 export function validateUserProfilePayload(
@@ -163,6 +235,109 @@ export function validateRaceTimePayload(
     return 'Leaderboard entries must be public.';
   }
   return null;
+}
+
+export function validateRaceGhostPayload(
+  payload: RaceGhostWritePayload
+): string | null {
+  if (
+    !payload.runId ||
+    payload.runId.length > BLUEPRINT_LIMITS.UID_MAX ||
+    !BLUEPRINT_LIMITS.ID_REGEX.test(payload.runId)
+  ) {
+    return 'Invalid ghost run ID.';
+  }
+  if (
+    !payload.playerUid ||
+    payload.playerUid.length > BLUEPRINT_LIMITS.UID_MAX ||
+    !BLUEPRINT_LIMITS.ID_REGEX.test(payload.playerUid)
+  ) {
+    return 'Invalid ghost player ID.';
+  }
+  if (
+    payload.playerName.length < BLUEPRINT_LIMITS.DISPLAY_NAME_MIN ||
+    payload.playerName.length > BLUEPRINT_LIMITS.DISPLAY_NAME_MAX
+  ) {
+    return 'Invalid ghost player name.';
+  }
+  if (!BLUEPRINT_LIMITS.HEX_COLOR_REGEX.test(payload.carColor)) {
+    return 'Invalid ghost car color.';
+  }
+  if (
+    !payload.seed ||
+    payload.seed.length > BLUEPRINT_LIMITS.SEED_MAX ||
+    !BLUEPRINT_LIMITS.SEED_REGEX.test(payload.seed)
+  ) {
+    return 'Invalid ghost seed.';
+  }
+  if (
+    !Number.isFinite(payload.timeMs) ||
+    payload.timeMs <= 0 ||
+    payload.timeMs > BLUEPRINT_LIMITS.TIME_MS_MAX
+  ) {
+    return 'Invalid ghost race time.';
+  }
+  if (
+    !Array.isArray(payload.frames) ||
+    payload.frames.length < 1 ||
+    payload.frames.length > BLUEPRINT_LIMITS.GHOST_FRAMES_MAX
+  ) {
+    return 'Invalid ghost frame count.';
+  }
+  if (!sanitizeGhostFrame(payload.frames[0])) {
+    return 'Invalid ghost frame payload.';
+  }
+  if (payload.isPublic !== true) {
+    return 'Leaderboard ghosts must be public.';
+  }
+  return null;
+}
+
+/**
+ * Selects the fastest leaderboard runs with recorded ghosts for a track seed,
+ * prioritizing a pinned target run and distinct other players.
+ */
+export function selectLeaderboardGhostEntries(
+  entries: LeaderboardEntry[],
+  seed: string,
+  currentUserUid: string | null,
+  options?: {
+    pinnedRunId?: string | null;
+    maxGhosts?: number;
+  }
+): LeaderboardEntry[] {
+  const maxGhosts = Math.max(1, options?.maxGhosts ?? 4);
+  const pinnedRunId = options?.pinnedRunId ?? null;
+  const scoped = filterAndSortLeaderboard(entries, { seedFilter: seed }).filter(
+    (entry) => entry.hasGhost === true
+  );
+  if (scoped.length === 0) return [];
+
+  const selected: LeaderboardEntry[] = [];
+  const seenPlayers = new Set<string>();
+  const seenRunIds = new Set<string>();
+
+  if (pinnedRunId) {
+    const pinned = scoped.find((e) => e.id === pinnedRunId);
+    if (pinned) {
+      selected.push(pinned);
+      seenRunIds.add(pinned.id);
+      seenPlayers.add(pinned.playerUid);
+    }
+  }
+
+  // Fill remaining slots with fastest runs from other players on the leaderboard
+  for (const entry of scoped) {
+    if (selected.length >= maxGhosts) break;
+    if (seenRunIds.has(entry.id)) continue;
+    if (currentUserUid && entry.playerUid === currentUserUid) continue;
+    if (seenPlayers.has(entry.playerUid)) continue;
+    selected.push(entry);
+    seenRunIds.add(entry.id);
+    seenPlayers.add(entry.playerUid);
+  }
+
+  return selected;
 }
 
 export function filterAndSortLeaderboard(
