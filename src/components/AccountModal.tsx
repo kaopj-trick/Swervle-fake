@@ -3,6 +3,7 @@ import { LogIn, LogOut, Save, ShieldCheck, User as UserIcon, X } from 'lucide-re
 import type { User } from 'firebase/auth';
 import {
   BLUEPRINT_LIMITS,
+  formatFirebaseAuthError,
   type LeaderboardEntry,
   type UserProfile,
 } from '../main/leaderboard';
@@ -56,9 +57,7 @@ export function AccountModal({
     try {
       await onSignIn();
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Google Sign-In failed or was cancelled.'
-      );
+      setError(formatFirebaseAuthError(err));
     } finally {
       setBusy(false);
     }

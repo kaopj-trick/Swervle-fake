@@ -224,3 +224,43 @@ export function groupLeaderboardByPlayer(
   summaries.sort((a, b) => a.bestTimeMs - b.bestTimeMs);
   return summaries;
 }
+
+export function formatFirebaseAuthError(
+  error: unknown,
+  currentHost?: string
+): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  const host =
+    currentHost ||
+    (typeof window !== 'undefined' ? window.location.hostname : '');
+
+  if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+    return host
+      ? `Domain "${host}" is not authorized for Google Sign-In. Add "${host}" in Firebase Console -> Authentication -> Settings -> Authorized domains.`
+      : 'This domain is not authorized in Firebase Console -> Authentication -> Settings -> Authorized domains.';
+  }
+  if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
+    return 'Sign-in popup was blocked by your browser. Allow popups for this site and try signing in again.';
+  }
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request'
+  ) {
+    return 'Sign-in window was closed before completing. Click Sign in with Google to try again.';
+  }
+  if (
+    code === 'auth/operation-not-allowed' ||
+    msg.includes('operation-not-allowed')
+  ) {
+    return 'Google Sign-In is disabled in Firebase Console. Enable Google under Authentication -> Sign-in method.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Network error while contacting Firebase Authentication. Check your internet connection and retry.';
+  }
+  return msg || 'Sign-in failed. Please try again.';
+}
+

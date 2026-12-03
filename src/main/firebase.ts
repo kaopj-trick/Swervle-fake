@@ -27,6 +27,7 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
+  formatFirebaseAuthError,
   sanitizeDisplayName,
   sanitizeHexColor,
   sanitizeSeedForFirestore,
@@ -36,6 +37,8 @@ import {
   type UserProfile,
 } from './leaderboard';
 import type { BiomeType, MapMode } from './types';
+
+export { formatFirebaseAuthError };
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -129,59 +132,73 @@ function toMs(val: unknown): number {
   return Date.now();
 }
 
-export async function ensureAndLoadUserProfile(
+const inFlightProfileLoads = new Map<string, Promise<UserProfile>>();
+
+export function ensureAndLoadUserProfile(
   user: User,
   defaultCarColor: string
 ): Promise<UserProfile> {
-  const path = `users/${user.uid}`;
-  const ref = doc(db, 'users', user.uid);
-  try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      const data = snap.data() as DocumentData;
-      return {
-        uid: String(data.uid ?? user.uid),
-        displayName: sanitizeDisplayName(data.displayName),
-        carColor: sanitizeHexColor(data.carColor),
-        createdAtMs: toMs(data.createdAt),
-        updatedAtMs: toMs(data.updatedAt),
-      };
+  const existing = inFlightProfileLoads.get(user.uid);
+  if (existing) {
+    return existing;
+  }
+
+  const task = (async (): Promise<UserProfile> => {
+    const path = `users/${user.uid}`;
+    const ref = doc(db, 'users', user.uid);
+    try {
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        const data = snap.data() as DocumentData;
+        return {
+          uid: String(data.uid ?? user.uid),
+          displayName: sanitizeDisplayName(data.displayName),
+          carColor: sanitizeHexColor(data.carColor),
+          createdAtMs: toMs(data.createdAt),
+          updatedAtMs: toMs(data.updatedAt),
+        };
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, path);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
 
-  const displayName = sanitizeDisplayName(
-    user.displayName || user.email?.split('@')[0] || 'Driver'
-  );
-  const carColor = sanitizeHexColor(defaultCarColor);
-  const validationErr = validateUserProfilePayload({
-    uid: user.uid,
-    displayName,
-    carColor,
-  });
-  if (validationErr) {
-    throw new Error(validationErr);
-  }
-
-  try {
-    await setDoc(ref, {
+    const displayName = sanitizeDisplayName(
+      user.displayName || user.email?.split('@')[0] || 'Driver'
+    );
+    const carColor = sanitizeHexColor(defaultCarColor);
+    const validationErr = validateUserProfilePayload({
       uid: user.uid,
       displayName,
       carColor,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
     });
-    return {
-      uid: user.uid,
-      displayName,
-      carColor,
-      createdAtMs: Date.now(),
-      updatedAtMs: Date.now(),
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+    if (validationErr) {
+      throw new Error(validationErr);
+    }
+
+    try {
+      await setDoc(ref, {
+        uid: user.uid,
+        displayName,
+        carColor,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        uid: user.uid,
+        displayName,
+        carColor,
+        createdAtMs: Date.now(),
+        updatedAtMs: Date.now(),
+      };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  })().finally(() => {
+    inFlightProfileLoads.delete(user.uid);
+  });
+
+  inFlightProfileLoads.set(user.uid, task);
+  return task;
 }
 
 export async function updateUserProfile(
@@ -199,8 +216,47 @@ export async function updateUserProfile(
     throw new Error(validationErr);
   }
 
+  // Wait for any in-flight initial profile creation before reading/updating
+  const pending = inFlightProfileLoads.get(uid);
+  if (pending) {
+    await pending.catch(() => undefined);
+  }
+
   const path = `users/${uid}`;
   const ref = doc(db, 'users', uid);
+  let exists = false;
+  let existingCreatedAtMs = Date.now();
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      exists = true;
+      existingCreatedAtMs = toMs(snap.data().createdAt);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!exists) {
+    try {
+      await setDoc(ref, {
+        uid,
+        displayName,
+        carColor,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        uid,
+        displayName,
+        carColor,
+        createdAtMs: Date.now(),
+        updatedAtMs: Date.now(),
+      };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
   try {
     await updateDoc(ref, {
       displayName,
@@ -211,7 +267,7 @@ export async function updateUserProfile(
       uid,
       displayName,
       carColor,
-      createdAtMs: Date.now(),
+      createdAtMs: existingCreatedAtMs,
       updatedAtMs: Date.now(),
     };
   } catch (error) {

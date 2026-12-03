@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   filterAndSortLeaderboard,
+  formatFirebaseAuthError,
   groupLeaderboardByPlayer,
   sanitizeDisplayName,
   sanitizeHexColor,
@@ -169,4 +170,19 @@ test('sanitizers and blueprint validators reject invalid/dirty payloads', () => 
     }),
     null
   );
+});
+
+test('formatFirebaseAuthError produces actionable messages for common auth failures', () => {
+  const domainMsg = formatFirebaseAuthError(
+    { code: 'auth/unauthorized-domain', message: 'Firebase: Error (auth/unauthorized-domain).' },
+    'example.vercel.app'
+  );
+  assert.ok(domainMsg.includes('example.vercel.app'));
+  assert.ok(domainMsg.includes('Authorized domains'));
+
+  const popupMsg = formatFirebaseAuthError({ code: 'auth/popup-blocked' });
+  assert.ok(popupMsg.toLowerCase().includes('popup'));
+
+  const closedMsg = formatFirebaseAuthError({ code: 'auth/popup-closed-by-user' });
+  assert.ok(closedMsg.toLowerCase().includes('closed'));
 });

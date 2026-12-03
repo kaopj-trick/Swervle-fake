@@ -10,6 +10,7 @@ import {
   Shuffle,
   Trophy,
 } from 'lucide-react';
+import { formatFirebaseAuthError } from '../main/leaderboard';
 import type { RaceFinishPayload } from '../main/SceneEngine';
 import { formatRaceTime } from '../main/storage';
 
@@ -42,6 +43,7 @@ export function ResultsModal({
 }: ResultsModalProps) {
   const [copied, setCopied] = useState<'seed' | 'share' | 'ghost' | null>(null);
   const [signingIn, setSigningIn] = useState(false);
+  const [signInError, setSignInError] = useState<string | null>(null);
 
   const isNewBest = previousBestMs === null || result.timeMs < previousBestMs;
   const deltaMs = previousBestMs !== null ? result.timeMs - previousBestMs : 0;
@@ -63,8 +65,11 @@ export function ResultsModal({
 
   const handleSignInAndPost = async () => {
     setSigningIn(true);
+    setSignInError(null);
     try {
       await onSignInAndPost();
+    } catch (err) {
+      setSignInError(formatFirebaseAuthError(err));
     } finally {
       setSigningIn(false);
     }
@@ -143,48 +148,53 @@ export function ResultsModal({
         </div>
 
         {/* Leaderboard Sync Banner */}
-        <div className="px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between gap-2">
-          {signedInName ? (
-            <div className="text-xs text-slate-300 min-w-0">
-              {submissionStatus === 'submitting' && (
-                <span>Posting time as {signedInName}...</span>
-              )}
-              {submissionStatus === 'submitted' && (
-                <span className="text-emerald-400 font-semibold">
-                  Posted to leaderboard as {signedInName}
+        <div className="flex flex-col gap-1.5">
+          <div className="px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between gap-2">
+            {signedInName ? (
+              <div className="text-xs text-slate-300 min-w-0">
+                {submissionStatus === 'submitting' && (
+                  <span>Posting time as {signedInName}...</span>
+                )}
+                {submissionStatus === 'submitted' && (
+                  <span className="text-emerald-400 font-semibold">
+                    Posted to leaderboard as {signedInName}
+                  </span>
+                )}
+                {submissionStatus === 'error' && (
+                  <span className="text-rose-400">
+                    {submissionError || 'Failed to post time.'}
+                  </span>
+                )}
+                {submissionStatus === 'idle' && (
+                  <span>Ready to view on global leaderboard</span>
+                )}
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={handleSignInAndPost}
+                disabled={signingIn}
+                className="flex items-center gap-1.5 text-xs font-semibold text-amber-400 hover:text-amber-300 transition-colors text-left"
+              >
+                <LogIn className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {signingIn ? 'Signing in...' : 'Sign in with Google to post time'}
                 </span>
-              )}
-              {submissionStatus === 'error' && (
-                <span className="text-rose-400">
-                  {submissionError || 'Failed to post time.'}
-                </span>
-              )}
-              {submissionStatus === 'idle' && (
-                <span>Ready to view on global leaderboard</span>
-              )}
-            </div>
-          ) : (
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={handleSignInAndPost}
-              disabled={signingIn}
-              className="flex items-center gap-1.5 text-xs font-semibold text-amber-400 hover:text-amber-300 transition-colors text-left"
+              onClick={onOpenLeaderboard}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
             >
-              <LogIn className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>
-                {signingIn ? 'Signing in...' : 'Sign in with Google to post time'}
-              </span>
+              <Trophy className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Leaderboard</span>
             </button>
+          </div>
+          {signInError && (
+            <p className="text-xs text-rose-400 px-1">{signInError}</p>
           )}
-
-          <button
-            type="button"
-            onClick={onOpenLeaderboard}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
-          >
-            <Trophy className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Leaderboard</span>
-          </button>
         </div>
 
         {/* Primary Actions */}

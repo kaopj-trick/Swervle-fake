@@ -10,6 +10,7 @@ import {
 import type { User } from 'firebase/auth';
 import {
   filterAndSortLeaderboard,
+  formatFirebaseAuthError,
   groupLeaderboardByPlayer,
   type LeaderboardEntry,
 } from '../main/leaderboard';
@@ -51,6 +52,7 @@ export function LeaderboardModal({
   const [viewMode, setViewMode] = useState<ViewMode>('all-runs');
   const [selectedPlayerUid, setSelectedPlayerUid] = useState<string>('');
   const [signingIn, setSigningIn] = useState(false);
+  const [signInError, setSignInError] = useState<string | null>(null);
 
   const seedFilter = scope === 'track' ? currentSeed : null;
 
@@ -82,8 +84,11 @@ export function LeaderboardModal({
 
   const handleSignIn = async () => {
     setSigningIn(true);
+    setSignInError(null);
     try {
       await onSignIn();
+    } catch (err) {
+      setSignInError(formatFirebaseAuthError(err));
     } finally {
       setSigningIn(false);
     }
@@ -234,9 +239,9 @@ export function LeaderboardModal({
         </div>
 
         {/* Error Display */}
-        {error && (
+        {(error || signInError) && (
           <div className="px-3.5 py-2.5 rounded-lg bg-rose-950/50 border border-rose-800 text-xs text-rose-300">
-            {error}
+            {signInError || error}
           </div>
         )}
 
