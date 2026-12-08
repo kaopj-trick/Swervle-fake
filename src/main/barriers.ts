@@ -179,31 +179,10 @@ export function resolveCarBarrierCollisions(
 
     const vn = vx * nx + vz * nz;
     if (vn < 0) {
-      const impactSpeed = -vn;
-      const shouldKnock =
-        impactSpeed > BARRIER_CONSTANTS.KNOCK_IMPACT_THRESHOLD ||
-        (Boolean(car.frenzyMode) && impactSpeed > 12);
-
-      if (shouldKnock) {
-        b.knocked = true;
-        knockedCount++;
-        const launchScale = clamp(impactSpeed * 0.42, 6, 28);
-        b.vx = -nx * launchScale + vx * 0.2;
-        b.vz = -nz * launchScale + vz * 0.2;
-        b.vy = clamp(3.2 + impactSpeed * 0.14, 3.2, 11.5);
-        b.angularVelY = (lx >= 0 ? 1 : -1) * clamp(impactSpeed * 0.22, 2.5, 9.0);
-        b.angularVelZ = (localNx >= 0 ? 1 : -1) * clamp(impactSpeed * 0.28, 3.0, 10.0);
-
-        vx -= 0.42 * vn * nx;
-        vz -= 0.42 * vn * nz;
-        vx *= 0.9;
-        vz *= 0.9;
-      } else {
-        vx -= 1.25 * vn * nx;
-        vz -= 1.25 * vn * nz;
-        vx *= 0.92;
-        vz *= 0.92;
-      }
+      vx -= 1.25 * vn * nx;
+      vz -= 1.25 * vn * nz;
+      vx *= 0.92;
+      vz *= 0.92;
     }
   }
 

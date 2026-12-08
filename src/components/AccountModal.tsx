@@ -1,6 +1,16 @@
 import { useEffect, useState } from 'react';
-import { LogIn, LogOut, Save, ShieldCheck, User as UserIcon, X } from 'lucide-react';
+import {
+  Ban,
+  LogIn,
+  LogOut,
+  Save,
+  Shield,
+  ShieldCheck,
+  User as UserIcon,
+  X,
+} from 'lucide-react';
 import type { User } from 'firebase/auth';
+import { ELO_CONSTANTS, type PlayerStatsRecord } from '../main/elo';
 import {
   BLUEPRINT_LIMITS,
   formatFirebaseAuthError,
@@ -13,11 +23,14 @@ interface AccountModalProps {
   authReady: boolean;
   user: User | null;
   profile: UserProfile | null;
+  playerStats: PlayerStatsRecord | null;
+  isAdmin: boolean;
   carColor: string;
   entries: LeaderboardEntry[];
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onUpdateProfile: (displayName: string) => Promise<void>;
+  onOpenAdmin?: () => void;
   onClose: () => void;
 }
 
@@ -25,11 +38,14 @@ export function AccountModal({
   authReady,
   user,
   profile,
+  playerStats,
+  isAdmin,
   carColor,
   entries,
   onSignIn,
   onSignOut,
   onUpdateProfile,
+  onOpenAdmin,
   onClose,
 }: AccountModalProps) {
   const [nameInput, setNameInput] = useState(
@@ -178,10 +194,32 @@ export function AccountModal({
                   </div>
                 </div>
               </div>
-              <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-semibold shrink-0">
-                Signed In
-              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {isAdmin && (
+                  <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[11px] font-bold">
+                    Admin
+                  </span>
+                )}
+                <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-semibold">
+                  Signed In
+                </span>
+              </div>
             </div>
+
+            {playerStats?.isBanned && (
+              <div className="p-3 rounded-lg bg-rose-950/60 border border-rose-700 flex items-start gap-2 text-xs text-rose-200">
+                <Ban className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
+                <div>
+                  <div className="font-bold">Account Banned</div>
+                  <div className="text-rose-300 mt-0.5">
+                    {playerStats.banReason
+                      ? `Reason: ${playerStats.banReason}. `
+                      : ''}
+                    Leaderboard and ghost submissions are disabled for this account.
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Edit Driver Name */}
             <form onSubmit={handleSaveName} className="flex flex-col gap-2">
@@ -213,20 +251,37 @@ export function AccountModal({
             </form>
 
             {/* Personal Account Stats */}
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-3 gap-2.5">
               <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
-                <div className="text-xs text-slate-400">Leaderboard Runs</div>
-                <div className="font-mono-tabular text-xl font-bold text-slate-100 mt-0.5">
+                <div className="text-[11px] text-slate-400">Elo Rating</div>
+                <div className="font-mono-tabular text-lg font-bold text-cyan-400 mt-0.5">
+                  {playerStats?.elo ?? ELO_CONSTANTS.DEFAULT_ELO}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                <div className="text-[11px] text-slate-400">Posted Runs</div>
+                <div className="font-mono-tabular text-lg font-bold text-slate-100 mt-0.5">
                   {myRuns.length}
                 </div>
               </div>
               <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
-                <div className="text-xs text-slate-400">Fastest Posted</div>
-                <div className="font-mono-tabular text-xl font-bold text-amber-400 mt-0.5">
+                <div className="text-[11px] text-slate-400">Fastest Time</div>
+                <div className="font-mono-tabular text-base font-bold text-amber-400 mt-1">
                   {myRuns.length > 0 ? formatRaceTime(myRuns[0].timeMs) : '--:--.---'}
                 </div>
               </div>
             </div>
+
+            {isAdmin && onOpenAdmin && (
+              <button
+                type="button"
+                onClick={onOpenAdmin}
+                className="flex items-center justify-center gap-2 w-full py-2.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/50 text-amber-300 text-sm font-bold transition-colors"
+              >
+                <Shield className="w-4 h-4" aria-hidden="true" />
+                <span>Open Admin Controls</span>
+              </button>
+            )}
 
             <button
               type="button"

@@ -28,6 +28,15 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
+  ELO_CONSTANTS,
+  calculateLeaderboardEloUpdate,
+  clampAdminElo,
+  sanitizeBanReason,
+  validatePlayerStatsPayload,
+  type EloUpdateResult,
+  type PlayerStatsRecord,
+} from './elo';
+import {
   formatFirebaseAuthError,
   prepareGhostFramesForFirestore,
   sanitizeDisplayName,
@@ -266,6 +275,9 @@ export async function updateUserProfile(
       displayName,
       carColor,
       updatedAt: serverTimestamp(),
+    });
+    void syncPlayerStatsIdentity(uid, { displayName, carColor }).catch(() => {
+      // Non-fatal if playerStats doc hasn't been initialized yet or user is banned
     });
     return {
       uid,
@@ -531,5 +543,464 @@ export async function fetchLeaderboardOnce(): Promise<LeaderboardEntry[]> {
     return snap.docs.map((d) => mapLeaderboardDoc(d.id, d.data()));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+function mapPlayerStatsDoc(
+  uid: string,
+  data: DocumentData
+): PlayerStatsRecord {
+  const rawBanReason =
+    typeof data.banReason === 'string'
+      ? sanitizeBanReason(data.banReason)
+      : undefined;
+  return {
+    uid: String(data.uid ?? uid),
+    displayName: sanitizeDisplayName(data.displayName),
+    carColor: sanitizeHexColor(data.carColor),
+    elo: Number.isFinite(Number(data.elo))
+      ? Number(data.elo)
+      : ELO_CONSTANTS.DEFAULT_ELO,
+    racesCompleted: Math.max(0, Math.round(Number(data.racesCompleted ?? 0))),
+    isBanned: Boolean(data.isBanned),
+    banReason: rawBanReason,
+    isPublic: Boolean(data.isPublic ?? true),
+    createdAtMs: toMs(data.createdAt),
+    updatedAtMs: toMs(data.updatedAt),
+  };
+}
+
+export async function checkHasAdminDoc(uid: string): Promise<boolean> {
+  try {
+    const snap = await getDoc(doc(db, 'admins', uid));
+    return snap.exists();
+  } catch {
+    return false;
+  }
+}
+
+const inFlightStatsLoads = new Map<string, Promise<PlayerStatsRecord>>();
+
+export function ensureAndLoadPlayerStats(
+  user: User,
+  displayNameInput: string,
+  carColorInput: string
+): Promise<PlayerStatsRecord> {
+  const existing = inFlightStatsLoads.get(user.uid);
+  if (existing) {
+    return existing;
+  }
+
+  const task = (async (): Promise<PlayerStatsRecord> => {
+    const path = `playerStats/${user.uid}`;
+    const ref = doc(db, 'playerStats', user.uid);
+    try {
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        return mapPlayerStatsDoc(user.uid, snap.data());
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+
+    const displayName = sanitizeDisplayName(
+      displayNameInput || user.displayName || user.email?.split('@')[0] || 'Driver'
+    );
+    const carColor = sanitizeHexColor(carColorInput);
+    const validationErr = validatePlayerStatsPayload({
+      uid: user.uid,
+      displayName,
+      carColor,
+      elo: ELO_CONSTANTS.DEFAULT_ELO,
+      racesCompleted: 0,
+      isBanned: false,
+      isPublic: true,
+    });
+    if (validationErr) {
+      throw new Error(validationErr);
+    }
+
+    try {
+      await setDoc(ref, {
+        uid: user.uid,
+        displayName,
+        carColor,
+        elo: ELO_CONSTANTS.DEFAULT_ELO,
+        racesCompleted: 0,
+        isBanned: false,
+        isPublic: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        uid: user.uid,
+        displayName,
+        carColor,
+        elo: ELO_CONSTANTS.DEFAULT_ELO,
+        racesCompleted: 0,
+        isBanned: false,
+        isPublic: true,
+        createdAtMs: Date.now(),
+        updatedAtMs: Date.now(),
+      };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  })().finally(() => {
+    inFlightStatsLoads.delete(user.uid);
+  });
+
+  inFlightStatsLoads.set(user.uid, task);
+  return task;
+}
+
+export async function syncPlayerStatsIdentity(
+  uid: string,
+  updates: { displayName: string; carColor: string }
+): Promise<void> {
+  const displayName = sanitizeDisplayName(updates.displayName);
+  const carColor = sanitizeHexColor(updates.carColor);
+  const path = `playerStats/${uid}`;
+  const ref = doc(db, 'playerStats', uid);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    const current = mapPlayerStatsDoc(uid, snap.data());
+    if (current.isBanned) return;
+    if (
+      current.displayName === displayName &&
+      current.carColor === carColor
+    ) {
+      return;
+    }
+    const validationErr = validatePlayerStatsPayload({
+      uid,
+      displayName,
+      carColor,
+      elo: current.elo,
+      racesCompleted: current.racesCompleted,
+      isBanned: current.isBanned,
+      banReason: current.banReason,
+      isPublic: true,
+    });
+    if (validationErr) return;
+
+    await updateDoc(ref, {
+      displayName,
+      carColor,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchPlayerStatsOnce(): Promise<PlayerStatsRecord[]> {
+  const path = 'playerStats';
+  const q = query(
+    collection(db, 'playerStats'),
+    where('isPublic', '==', true),
+    limit(500)
+  );
+  try {
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => mapPlayerStatsDoc(d.id, d.data()));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function subscribePlayerStats(
+  onData: (stats: PlayerStatsRecord[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'playerStats';
+  const q = query(
+    collection(db, 'playerStats'),
+    where('isPublic', '==', true),
+    limit(500)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      onData(snapshot.docs.map((d) => mapPlayerStatsDoc(d.id, d.data())));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function updateOwnEloAfterRace(params: {
+  user: User;
+  profile: UserProfile | null;
+  carColor: string;
+  seed: string;
+  timeMs: number;
+  leaderboardEntries: LeaderboardEntry[];
+  playerStatsList: PlayerStatsRecord[];
+}): Promise<EloUpdateResult> {
+  const displayName = sanitizeDisplayName(
+    params.profile?.displayName ||
+      params.user.displayName ||
+      params.user.email?.split('@')[0]
+  );
+  const carColor = sanitizeHexColor(
+    params.carColor || params.profile?.carColor
+  );
+
+  const currentStats = await ensureAndLoadPlayerStats(
+    params.user,
+    displayName,
+    carColor
+  );
+  if (currentStats.isBanned) {
+    throw new Error(
+      currentStats.banReason
+        ? `Your account is banned from ranked submissions: ${currentStats.banReason}`
+        : 'Your account is banned from ranked submissions.'
+    );
+  }
+
+  const statsMap = new Map<string, PlayerStatsRecord>();
+  for (const s of params.playerStatsList) {
+    statsMap.set(s.uid, s);
+  }
+  statsMap.set(currentStats.uid, currentStats);
+
+  const eloUpdate = calculateLeaderboardEloUpdate({
+    currentElo: currentStats.elo,
+    playerUid: params.user.uid,
+    seed: sanitizeSeedForFirestore(params.seed),
+    newTimeMs: Math.round(params.timeMs),
+    leaderboardEntries: params.leaderboardEntries,
+    playerStatsMap: statsMap,
+  });
+
+  const nextRaces = Math.min(
+    ELO_CONSTANTS.RACES_COMPLETED_MAX,
+    currentStats.racesCompleted + 1
+  );
+
+  const validationErr = validatePlayerStatsPayload({
+    uid: params.user.uid,
+    displayName,
+    carColor,
+    elo: eloUpdate.nextElo,
+    racesCompleted: nextRaces,
+    isBanned: false,
+    banReason: currentStats.banReason,
+    isPublic: true,
+  });
+  if (validationErr) {
+    throw new Error(validationErr);
+  }
+
+  const path = `playerStats/${params.user.uid}`;
+  try {
+    await updateDoc(doc(db, 'playerStats', params.user.uid), {
+      displayName,
+      carColor,
+      elo: eloUpdate.nextElo,
+      racesCompleted: nextRaces,
+      updatedAt: serverTimestamp(),
+    });
+    return eloUpdate;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminDeleteRun(runId: string): Promise<void> {
+  const path = `raceTimes/${runId}`;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'raceTimes', runId));
+    batch.delete(doc(db, 'raceGhosts', runId));
+    await batch.commit();
+    ghostCache.delete(runId);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function adminDeleteRunsForPlayer(
+  runIds: string[]
+): Promise<number> {
+  if (runIds.length === 0) return 0;
+  let deleted = 0;
+  const chunkSize = 200; // 2 deletes per run = 400 ops <= 500 batch limit
+  for (let i = 0; i < runIds.length; i += chunkSize) {
+    const chunk = runIds.slice(i, i + chunkSize);
+    try {
+      const batch = writeBatch(db);
+      for (const runId of chunk) {
+        batch.delete(doc(db, 'raceTimes', runId));
+        batch.delete(doc(db, 'raceGhosts', runId));
+        ghostCache.delete(runId);
+      }
+      await batch.commit();
+      deleted += chunk.length;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, 'raceTimes');
+    }
+  }
+  return deleted;
+}
+
+export async function adminSetPlayerBan(params: {
+  targetUid: string;
+  fallbackName: string;
+  fallbackCarColor: string;
+  isBanned: boolean;
+  banReason?: string;
+}): Promise<void> {
+  const path = `playerStats/${params.targetUid}`;
+  const ref = doc(db, 'playerStats', params.targetUid);
+  const cleanReason = params.isBanned
+    ? sanitizeBanReason(params.banReason)
+    : '';
+
+  let snapData: DocumentData | null = null;
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) snapData = snap.data();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!snapData) {
+    const displayName = sanitizeDisplayName(params.fallbackName);
+    const carColor = sanitizeHexColor(params.fallbackCarColor);
+    const validationErr = validatePlayerStatsPayload({
+      uid: params.targetUid,
+      displayName,
+      carColor,
+      elo: ELO_CONSTANTS.DEFAULT_ELO,
+      racesCompleted: 0,
+      isBanned: params.isBanned,
+      banReason: cleanReason,
+      isPublic: true,
+    });
+    if (validationErr) throw new Error(validationErr);
+
+    try {
+      await setDoc(ref, {
+        uid: params.targetUid,
+        displayName,
+        carColor,
+        elo: ELO_CONSTANTS.DEFAULT_ELO,
+        racesCompleted: 0,
+        isBanned: params.isBanned,
+        banReason: cleanReason,
+        isPublic: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
+  const current = mapPlayerStatsDoc(params.targetUid, snapData);
+  const validationErr = validatePlayerStatsPayload({
+    uid: params.targetUid,
+    displayName: current.displayName,
+    carColor: current.carColor,
+    elo: current.elo,
+    racesCompleted: current.racesCompleted,
+    isBanned: params.isBanned,
+    banReason: cleanReason,
+    isPublic: true,
+  });
+  if (validationErr) throw new Error(validationErr);
+
+  try {
+    await updateDoc(ref, {
+      isBanned: params.isBanned,
+      banReason: cleanReason,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminSetPlayerElo(params: {
+  targetUid: string;
+  fallbackName: string;
+  fallbackCarColor: string;
+  elo: number;
+}): Promise<number> {
+  const nextElo = clampAdminElo(params.elo);
+  const path = `playerStats/${params.targetUid}`;
+  const ref = doc(db, 'playerStats', params.targetUid);
+
+  let snapData: DocumentData | null = null;
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) snapData = snap.data();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!snapData) {
+    const displayName = sanitizeDisplayName(params.fallbackName);
+    const carColor = sanitizeHexColor(params.fallbackCarColor);
+    const validationErr = validatePlayerStatsPayload({
+      uid: params.targetUid,
+      displayName,
+      carColor,
+      elo: nextElo,
+      racesCompleted: 0,
+      isBanned: false,
+      isPublic: true,
+    });
+    if (validationErr) throw new Error(validationErr);
+
+    try {
+      await setDoc(ref, {
+        uid: params.targetUid,
+        displayName,
+        carColor,
+        elo: nextElo,
+        racesCompleted: 0,
+        isBanned: false,
+        isPublic: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return nextElo;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
+  const current = mapPlayerStatsDoc(params.targetUid, snapData);
+  const validationErr = validatePlayerStatsPayload({
+    uid: params.targetUid,
+    displayName: current.displayName,
+    carColor: current.carColor,
+    elo: nextElo,
+    racesCompleted: current.racesCompleted,
+    isBanned: current.isBanned,
+    banReason: current.banReason,
+    isPublic: true,
+  });
+  if (validationErr) throw new Error(validationErr);
+
+  try {
+    await updateDoc(ref, {
+      elo: nextElo,
+      updatedAt: serverTimestamp(),
+    });
+    return nextElo;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }

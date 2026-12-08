@@ -8,6 +8,7 @@ import {
   LogIn,
   Play,
   Settings,
+  Shield,
   Shuffle,
   Trophy,
   User as UserIcon,
@@ -18,10 +19,14 @@ interface TitleMenuProps {
   personalBestMs: number | null;
   accountName: string | null;
   accountCarColor: string;
+  accountElo: number | null;
+  isAdmin: boolean;
+  isBanned: boolean;
   onRaceNow: () => void;
   onOpenMode: (mode: MapMode) => void;
   onOpenLeaderboard: () => void;
   onOpenAccount: () => void;
+  onOpenAdmin: () => void;
   onOpenGarage: () => void;
   onOpenSettings: () => void;
   onOpenHistory: () => void;
@@ -32,10 +37,14 @@ export function TitleMenu({
   personalBestMs,
   accountName,
   accountCarColor,
+  accountElo,
+  isAdmin,
+  isBanned,
   onRaceNow,
   onOpenMode,
   onOpenLeaderboard,
   onOpenAccount,
+  onOpenAdmin,
   onOpenGarage,
   onOpenSettings,
   onOpenHistory,
@@ -90,8 +99,19 @@ export function TitleMenu({
           </div>
         </div>
 
-        {/* Top-Right Account Button */}
-        <div className="pointer-events-auto self-start">
+        {/* Top-Right Account & Admin Cluster */}
+        <div className="pointer-events-auto self-start flex flex-wrap items-center gap-2">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={onOpenAdmin}
+              data-testid="title-admin-button"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/50 text-amber-300 text-xs sm:text-sm font-bold shadow-lg transition-colors whitespace-nowrap"
+            >
+              <Shield className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Admin</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenAccount}
@@ -107,6 +127,16 @@ export function TitleMenu({
                 />
                 <UserIcon className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
                 <span className="max-w-[140px] truncate">{accountName}</span>
+                {accountElo !== null && (
+                  <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 font-mono-tabular text-[11px] font-bold">
+                    {accountElo} ELO
+                  </span>
+                )}
+                {isBanned && (
+                  <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[10px] font-bold">
+                    BANNED
+                  </span>
+                )}
               </>
             ) : (
               <>

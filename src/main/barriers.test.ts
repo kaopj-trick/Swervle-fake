@@ -21,7 +21,7 @@ test('generateTrackBarriers creates discrete left/right barrier objects for guar
   assert.equal(sampleTrackAt(track, track.barriers[0].x, track.barriers[0].z).wallPushX, 0);
 });
 
-test('resolveCarBarrierCollisions deflects moderate hits, clears overhead jumps, and knocks barriers on hard hits', () => {
+test('resolveCarBarrierCollisions deflects hits, clears overhead jumps, and keeps barriers unknockable', () => {
   const track = generateTrack('BARRIER-COLLIDE-1', 'seeded');
   const barriers = cloneBarriers(track.barriers);
   assert.ok(barriers.length > 0);
@@ -60,32 +60,25 @@ test('resolveCarBarrierCollisions deflects moderate hits, clears overhead jumps,
   const deflectedDot = scrape.vx * rx + scrape.vz * rz;
   assert.ok(deflectedDot < 0, 'Moderate graze should bounce/deflect velocity away from barrier');
 
-  // 3. High-speed slam knocks that specific barrier object loose and launches it
+  // 3. High-speed / Frenzy slam still deflects car cleanly without knocking barrier off
   const slam = resolveCarBarrierCollisions(
     {
       x: target.x - rx * (target.halfWidth + BARRIER_CONSTANTS.CAR_RADIUS - 0.2),
       y: target.y,
       z: target.z - rz * (target.halfWidth + BARRIER_CONSTANTS.CAR_RADIUS - 0.2),
-      vx: rx * 42,
-      vz: rz * 42,
+      vx: rx * 55,
+      vz: rz * 55,
+      frenzyMode: true,
     },
     barriers
   );
   assert.equal(slam.hitCount, 1);
-  assert.equal(slam.knockedCount, 1);
-  assert.equal(target.knocked, true);
-  assert.ok(target.vy > 0, 'Knocked barrier should lift off the ground');
+  assert.equal(slam.knockedCount, 0);
+  assert.equal(target.knocked, false);
+  assert.equal(target.x, target.homeX);
+  assert.equal(target.y, target.homeY);
+  assert.ok(slam.vx * rx + slam.vz * rz < 0, 'High-speed slam must still bounce/deflect off barrier');
 
-  const startY = target.y;
-  for (let i = 0; i < 20; i++) {
-    stepBarriers(barriers, 1 / 60);
-  }
-  assert.notEqual(target.y, startY);
-  assert.notEqual(target.roll, 0);
-
-  // Resetting clones all barriers back to home poses
-  const reset = cloneBarriers(track.barriers);
-  assert.equal(reset[0].knocked, false);
-  assert.equal(reset[0].x, target.homeX);
-  assert.equal(reset[0].roll, 0);
+  stepBarriers(barriers, 1 / 60);
+  assert.equal(target.roll, 0);
 });

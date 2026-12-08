@@ -33,6 +33,84 @@
       },
       "required": ["uid", "displayName", "carColor", "createdAt", "updatedAt"]
     },
+    "PlayerStats": {
+      "title": "PlayerStats",
+      "description": "Public competitive Elo rating and moderation status for a player.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "carColor": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "elo": {
+          "type": "number"
+        },
+        "racesCompleted": {
+          "type": "number"
+        },
+        "isBanned": {
+          "type": "boolean"
+        },
+        "banReason": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "carColor",
+        "elo",
+        "racesCompleted",
+        "isBanned",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Optional admin role marker document keyed by user UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdAt"]
+    },
     "RaceTimeEntry": {
       "title": "RaceTimeEntry",
       "description": "Immutable completed race run submitted by a verified player for the leaderboard.",
@@ -176,17 +254,29 @@
       },
       "description": "Account profile document owned and readable only by the signed-in user."
     },
+    "/playerStats/{playerUid}": {
+      "schema": {
+        "$ref": "#/entities/PlayerStats"
+      },
+      "description": "Public competitive Elo standings and moderation status (ban/unban) per player."
+    },
+    "/admins/{userId}": {
+      "schema": {
+        "$ref": "#/entities/AdminRole"
+      },
+      "description": "Trusted admin role documents readable only by the owner or bootstrapped admin."
+    },
     "/raceTimes/{runId}": {
       "schema": {
         "$ref": "#/entities/RaceTimeEntry"
       },
-      "description": "Leaderboard entries storing every completed race time of each player."
+      "description": "Leaderboard entries storing every completed race time of each player (deletable by admin)."
     },
     "/raceGhosts/{runId}": {
       "schema": {
         "$ref": "#/entities/RaceGhost"
       },
-      "description": "Public replay ghost recordings linked to leaderboard raceTimes runs."
+      "description": "Public replay ghost recordings linked to leaderboard raceTimes runs (deletable by admin)."
     }
   }
 }

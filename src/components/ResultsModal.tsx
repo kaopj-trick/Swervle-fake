@@ -10,6 +10,7 @@ import {
   Shuffle,
   Trophy,
 } from 'lucide-react';
+import type { EloUpdateResult } from '../main/elo';
 import { formatFirebaseAuthError } from '../main/leaderboard';
 import type { RaceFinishPayload } from '../main/SceneEngine';
 import { formatRaceTime } from '../main/storage';
@@ -21,6 +22,7 @@ interface ResultsModalProps {
   signedInName: string | null;
   submissionStatus: 'idle' | 'submitting' | 'submitted' | 'error';
   submissionError: string | null;
+  eloUpdate: EloUpdateResult | null;
   onRetry: () => void;
   onGenerateAnother: () => void;
   onOpenLeaderboard: () => void;
@@ -35,6 +37,7 @@ export function ResultsModal({
   signedInName,
   submissionStatus,
   submissionError,
+  eloUpdate,
   onRetry,
   onGenerateAnother,
   onOpenLeaderboard,
@@ -153,12 +156,24 @@ export function ResultsModal({
             {signedInName ? (
               <div className="text-xs text-slate-300 min-w-0">
                 {submissionStatus === 'submitting' && (
-                  <span>Posting time as {signedInName}...</span>
+                  <span>Posting time &amp; updating Elo as {signedInName}...</span>
                 )}
                 {submissionStatus === 'submitted' && (
-                  <span className="text-emerald-400 font-semibold">
-                    Time &amp; ghost posted to leaderboard as {signedInName}
-                  </span>
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-emerald-400 font-semibold">
+                      Time &amp; ghost posted as {signedInName}
+                    </span>
+                    {eloUpdate && (
+                      <span className="font-mono-tabular text-[11px] text-cyan-300">
+                        Elo {eloUpdate.nextElo} (
+                        {eloUpdate.delta >= 0
+                          ? `+${eloUpdate.delta}`
+                          : eloUpdate.delta}
+                        ) · Track Rank #{eloUpdate.rank} of{' '}
+                        {eloUpdate.totalPlayers}
+                      </span>
+                    )}
+                  </div>
                 )}
                 {submissionStatus === 'error' && (
                   <span className="text-rose-400">

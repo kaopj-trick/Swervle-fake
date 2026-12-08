@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { AccountModal } from './components/AccountModal';
+import { AdminModal } from './components/AdminModal';
 import { GarageModal } from './components/GarageModal';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { PastRacesModal } from './components/PastRacesModal';
@@ -12,15 +13,30 @@ import { TitleMenu } from './components/TitleMenu';
 import { TouchControls } from './components/TouchControls';
 import { TrackPreviewModal } from './components/TrackPreviewModal';
 import {
+  isAdminUser,
+  type EloLeaderboardRow,
+  type EloUpdateResult,
+  type PlayerStatsRecord,
+} from './main/elo';
+import {
+  adminDeleteRun,
+  adminDeleteRunsForPlayer,
+  adminSetPlayerBan,
+  adminSetPlayerElo,
+  checkHasAdminDoc,
+  ensureAndLoadPlayerStats,
   ensureAndLoadUserProfile,
   fetchLeaderboardGhost,
   fetchLeaderboardOnce,
+  fetchPlayerStatsOnce,
   fetchTrackLeaderboardGhosts,
   signInWithGoogle,
   signOutAccount,
   submitRaceTime,
   subscribeAuth,
   subscribeLeaderboard,
+  subscribePlayerStats,
+  updateOwnEloAfterRace,
   updateUserProfile,
 } from './main/firebase';
 import {
@@ -120,10 +136,13 @@ export default function App() {
   const [contextLost, setContextLost] = useState(false);
   const [isTouchDevice, setIsTouchDevice] = useState(false);
 
-  // Firebase Auth, Account Profile & Leaderboard State
+  // Firebase Auth, Account Profile, Elo & Leaderboard State
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [hasAdminDoc, setHasAdminDoc] = useState(false);
+  const [playerStats, setPlayerStats] = useState<PlayerStatsRecord[]>([]);
+  const [showAdminModal, setShowAdminModal] = useState(false);
   const [leaderboardEntries, setLeaderboardEntries] = useState<LeaderboardEntry[]>(
     []
   );
@@ -133,6 +152,9 @@ export default function App() {
     'idle' | 'submitting' | 'submitted' | 'error'
   >('idle');
   const [submissionError, setSubmissionError] = useState<string | null>(null);
+  const [lastEloUpdate, setLastEloUpdate] = useState<EloUpdateResult | null>(
+    null
+  );
   const [showPostRaceLeaderboard, setShowPostRaceLeaderboard] = useState(false);
   const [pinnedGhostRunId, setPinnedGhostRunId] = useState<string | null>(null);
   const [trackGhosts, setTrackGhosts] = useState<GhostRecording[]>([]);
@@ -161,20 +183,26 @@ export default function App() {
   const trackRef = useRef<TrackData>(track);
   const gameStateRef = useRef<GameStateMode>(gameState);
   const subModalRef = useRef<TitleSubModal>(subModal);
+  const showAdminModalRef = useRef<boolean>(showAdminModal);
   const cameraModeRef = useRef<CameraMode>(cameraMode);
   const showGhostRef = useRef<boolean>(showGhost);
   const userRef = useRef<User | null>(user);
   const profileRef = useRef<UserProfile | null>(profile);
+  const playerStatsRef = useRef<PlayerStatsRecord[]>(playerStats);
+  const leaderboardEntriesRef = useRef<LeaderboardEntry[]>(leaderboardEntries);
   const garageRef = useRef<GarageConfig>(garage);
   const bannerTimerRef = useRef<number>(0);
 
   trackRef.current = track;
   gameStateRef.current = gameState;
   subModalRef.current = subModal;
+  showAdminModalRef.current = showAdminModal;
   cameraModeRef.current = cameraMode;
   showGhostRef.current = showGhost;
   userRef.current = user;
   profileRef.current = profile;
+  playerStatsRef.current = playerStats;
+  leaderboardEntriesRef.current = leaderboardEntries;
   garageRef.current = garage;
 
   // Detect coarse pointer / touch capability
@@ -191,7 +219,7 @@ export default function App() {
     return () => window.removeEventListener('resize', checkTouch);
   }, []);
 
-  // Subscribe to Firebase Auth & load profile
+  // Subscribe to Firebase Auth & load profile + Elo stats + admin check
   useEffect(() => {
     let active = true;
     const unsub = subscribeAuth((nextUser) => {
@@ -201,13 +229,24 @@ export default function App() {
       if (nextUser) {
         void ensureAndLoadUserProfile(nextUser, garageRef.current.bodyColor)
           .then((loaded) => {
-            if (active) setProfile(loaded);
+            if (!active) return;
+            setProfile(loaded);
+            return ensureAndLoadPlayerStats(
+              nextUser,
+              loaded.displayName,
+              loaded.carColor
+            );
           })
           .catch((err) => {
-            console.error('Failed loading user profile:', err);
+            console.error('Failed loading user profile/stats:', err);
           });
+        void checkHasAdminDoc(nextUser.uid).then((hasDoc) => {
+          if (active) setHasAdminDoc(hasDoc);
+        });
       } else {
         setProfile(null);
+        setHasAdminDoc(false);
+        setShowAdminModal(false);
       }
     });
     return () => {
@@ -220,8 +259,14 @@ export default function App() {
     setLeaderboardLoading(true);
     setLeaderboardError(null);
     try {
-      const list = await fetchLeaderboardOnce();
+      const [list, stats] = await Promise.all([
+        fetchLeaderboardOnce(),
+        fetchPlayerStatsOnce().catch(() => [] as PlayerStatsRecord[]),
+      ]);
       setLeaderboardEntries(list);
+      if (stats.length > 0) {
+        setPlayerStats(stats);
+      }
     } catch (err) {
       setLeaderboardError(
         err instanceof Error
@@ -233,12 +278,12 @@ export default function App() {
     }
   }, []);
 
-  // Attach realtime onSnapshot listener only when auth is ready and user is authenticated
+  // Attach realtime onSnapshot listeners only when auth is ready and user is authenticated
   useEffect(() => {
     if (!authReady || !user) return;
     setLeaderboardLoading(true);
     setLeaderboardError(null);
-    const unsub = subscribeLeaderboard(
+    const unsubRuns = subscribeLeaderboard(
       (entries) => {
         setLeaderboardEntries(entries);
         setLeaderboardLoading(false);
@@ -249,10 +294,21 @@ export default function App() {
         setLeaderboardError(err.message);
       }
     );
-    return () => unsub();
+    const unsubStats = subscribePlayerStats(
+      (stats) => {
+        setPlayerStats(stats);
+      },
+      () => {
+        // Non-fatal; fallback defaults to 1000 Elo
+      }
+    );
+    return () => {
+      unsubRuns();
+      unsubStats();
+    };
   }, [authReady, user]);
 
-  // Load public leaderboard entries once on boot for signed-out guests so opponent ghosts work immediately
+  // Load public leaderboard & Elo entries once on boot for signed-out guests
   const initialGuestFetchDoneRef = useRef(false);
   useEffect(() => {
     if (!authReady || user || initialGuestFetchDoneRef.current) return;
@@ -359,6 +415,24 @@ export default function App() {
     ) => {
       setSubmissionStatus('submitting');
       setSubmissionError(null);
+      setLastEloUpdate(null);
+
+      const currentStats = playerStatsRef.current.find(
+        (s) => s.uid === activeUser.uid
+      );
+      if (currentStats?.isBanned) {
+        setSubmissionStatus('error');
+        setSubmissionError(
+          currentStats.banReason
+            ? `Account banned: ${currentStats.banReason}`
+            : 'Your account is banned from posting leaderboard runs.'
+        );
+        return;
+      }
+
+      const priorEntriesSnapshot = leaderboardEntriesRef.current;
+      const priorStatsSnapshot = playerStatsRef.current;
+
       try {
         await submitRaceTime({
           user: activeUser,
@@ -373,6 +447,16 @@ export default function App() {
           carColor: garageRef.current.bodyColor,
           ghostFrames: payload.ghost.frames,
         });
+        const eloResult = await updateOwnEloAfterRace({
+          user: activeUser,
+          profile: activeProfile,
+          carColor: garageRef.current.bodyColor,
+          seed: activeTrack.seed,
+          timeMs: payload.timeMs,
+          leaderboardEntries: priorEntriesSnapshot,
+          playerStatsList: priorStatsSnapshot,
+        });
+        setLastEloUpdate(eloResult);
         setSubmissionStatus('submitted');
       } catch (err) {
         setSubmissionStatus('error');
@@ -410,6 +494,7 @@ export default function App() {
       setShowPostRaceLeaderboard(false);
       setSubmissionStatus('idle');
       setSubmissionError(null);
+      setLastEloUpdate(null);
       setGameState('gameover');
       document.body.dataset.state = 'gameover';
       engineRef.current?.setGameMode('gameover');
@@ -580,7 +665,9 @@ export default function App() {
 
       if (e.code === 'Escape') {
         e.preventDefault();
-        if (gameStateRef.current === 'playing') {
+        if (showAdminModalRef.current) {
+          setShowAdminModal(false);
+        } else if (gameStateRef.current === 'playing') {
           openPause();
         } else if (gameStateRef.current === 'paused') {
           resumeRace();
@@ -592,7 +679,11 @@ export default function App() {
 
       if (isInput) return;
 
-      if (gameStateRef.current === 'title' && !subModalRef.current) {
+      if (
+        gameStateRef.current === 'title' &&
+        !subModalRef.current &&
+        !showAdminModalRef.current
+      ) {
         if (e.code === 'Enter' || e.code === 'Space') {
           e.preventDefault();
           startRace();
@@ -692,6 +783,13 @@ export default function App() {
       signedUser,
       garageRef.current.bodyColor
     );
+    await ensureAndLoadPlayerStats(
+      signedUser,
+      loaded.displayName,
+      loaded.carColor
+    ).catch(() => undefined);
+    const hasDoc = await checkHasAdminDoc(signedUser.uid);
+    setHasAdminDoc(hasDoc);
     setUser(signedUser);
     setProfile(loaded);
   };
@@ -700,6 +798,8 @@ export default function App() {
     await signOutAccount();
     setUser(null);
     setProfile(null);
+    setHasAdminDoc(false);
+    setShowAdminModal(false);
   };
 
   const handleUpdateProfileName = async (displayName: string) => {
@@ -709,6 +809,46 @@ export default function App() {
       carColor: garage.bodyColor,
     });
     setProfile(updated);
+  };
+
+  const handleAdminDeleteRun = async (runId: string) => {
+    await adminDeleteRun(runId);
+    setLeaderboardEntries((prev) => prev.filter((e) => e.id !== runId));
+  };
+
+  const handleAdminDeletePlayerRuns = async (
+    _playerUid: string,
+    runIds: string[]
+  ) => {
+    await adminDeleteRunsForPlayer(runIds);
+    const deletedSet = new Set(runIds);
+    setLeaderboardEntries((prev) => prev.filter((e) => !deletedSet.has(e.id)));
+  };
+
+  const handleAdminSetPlayerBan = async (
+    player: EloLeaderboardRow,
+    isBanned: boolean,
+    reason?: string
+  ) => {
+    await adminSetPlayerBan({
+      targetUid: player.uid,
+      fallbackName: player.displayName,
+      fallbackCarColor: player.carColor,
+      isBanned,
+      banReason: reason,
+    });
+  };
+
+  const handleAdminSetPlayerElo = async (
+    player: EloLeaderboardRow,
+    elo: number
+  ) => {
+    await adminSetPlayerElo({
+      targetUid: player.uid,
+      fallbackName: player.displayName,
+      fallbackCarColor: player.carColor,
+      elo,
+    });
   };
 
   const handleOpenLeaderboard = () => {
@@ -839,6 +979,10 @@ export default function App() {
   const pinnedGhostEntry = pinnedGhostRunId
     ? leaderboardEntries.find((e) => e.id === pinnedGhostRunId) ?? null
     : null;
+  const isAdmin = isAdminUser(user, hasAdminDoc);
+  const myPlayerStats = user
+    ? playerStats.find((s) => s.uid === user.uid) ?? null
+    : null;
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-slate-950">
@@ -867,10 +1011,14 @@ export default function App() {
             user ? profile?.displayName ?? user.displayName ?? 'Driver' : null
           }
           accountCarColor={profile?.carColor ?? garage.bodyColor}
+          accountElo={user ? myPlayerStats?.elo ?? 1000 : null}
+          isAdmin={isAdmin}
+          isBanned={Boolean(myPlayerStats?.isBanned)}
           onRaceNow={startRace}
           onOpenMode={handleOpenMode}
           onOpenLeaderboard={handleOpenLeaderboard}
           onOpenAccount={() => setSubModal({ type: 'account' })}
+          onOpenAdmin={() => setShowAdminModal(true)}
           onOpenGarage={() => setSubModal({ type: 'garage' })}
           onOpenSettings={() => setSubModal({ type: 'settings' })}
           onOpenHistory={() => setSubModal({ type: 'history' })}
@@ -896,9 +1044,11 @@ export default function App() {
         <LeaderboardModal
           currentSeed={track.seed}
           entries={leaderboardEntries}
+          playerStats={playerStats}
           loading={leaderboardLoading}
           error={leaderboardError}
           user={user}
+          isAdmin={isAdmin}
           pinnedGhostRunId={pinnedGhostRunId}
           onRefresh={() => void refreshLeaderboard()}
           onSignIn={handleSignIn}
@@ -908,6 +1058,8 @@ export default function App() {
           }}
           onRaceGhost={handleRaceLeaderboardGhost}
           onRaceTrackGhosts={handleRaceTrackGhosts}
+          onAdminDeleteRun={handleAdminDeleteRun}
+          onOpenAdmin={() => setShowAdminModal(true)}
           onClose={() => setSubModal(null)}
         />
       )}
@@ -917,11 +1069,14 @@ export default function App() {
           authReady={authReady}
           user={user}
           profile={profile}
+          playerStats={myPlayerStats}
+          isAdmin={isAdmin}
           carColor={garage.bodyColor}
           entries={leaderboardEntries}
           onSignIn={handleSignIn}
           onSignOut={handleSignOut}
           onUpdateProfile={handleUpdateProfileName}
+          onOpenAdmin={() => setShowAdminModal(true)}
           onClose={() => setSubModal(null)}
         />
       )}
@@ -1013,6 +1168,7 @@ export default function App() {
           }
           submissionStatus={submissionStatus}
           submissionError={submissionError}
+          eloUpdate={lastEloUpdate}
           onRetry={restartRace}
           onGenerateAnother={() => {
             const next = generateTrack(generateRandomSeed(), 'random');
@@ -1029,6 +1185,13 @@ export default function App() {
               signedUser,
               garageRef.current.bodyColor
             );
+            await ensureAndLoadPlayerStats(
+              signedUser,
+              loaded.displayName,
+              loaded.carColor
+            ).catch(() => undefined);
+            const hasDoc = await checkHasAdminDoc(signedUser.uid);
+            setHasAdminDoc(hasDoc);
             setUser(signedUser);
             setProfile(loaded);
             await submitFinishToLeaderboard(
@@ -1047,9 +1210,11 @@ export default function App() {
         <LeaderboardModal
           currentSeed={track.seed}
           entries={leaderboardEntries}
+          playerStats={playerStats}
           loading={leaderboardLoading}
           error={leaderboardError}
           user={user}
+          isAdmin={isAdmin}
           pinnedGhostRunId={pinnedGhostRunId}
           onRefresh={() => void refreshLeaderboard()}
           onSignIn={handleSignIn}
@@ -1059,7 +1224,23 @@ export default function App() {
           }}
           onRaceGhost={handleRaceLeaderboardGhost}
           onRaceTrackGhosts={handleRaceTrackGhosts}
+          onAdminDeleteRun={handleAdminDeleteRun}
+          onOpenAdmin={() => setShowAdminModal(true)}
           onClose={() => setShowPostRaceLeaderboard(false)}
+        />
+      )}
+
+      {/* Admin Controls Overlay (kaopj) */}
+      {isAdmin && user && showAdminModal && (
+        <AdminModal
+          currentUserUid={user.uid}
+          entries={leaderboardEntries}
+          playerStats={playerStats}
+          onDeleteRun={handleAdminDeleteRun}
+          onDeletePlayerRuns={handleAdminDeletePlayerRuns}
+          onSetPlayerBan={handleAdminSetPlayerBan}
+          onSetPlayerElo={handleAdminSetPlayerElo}
+          onClose={() => setShowAdminModal(false)}
         />
       )}
     </div>

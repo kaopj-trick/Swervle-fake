@@ -6,20 +6,24 @@ import {
   validateRaceTimePayload,
   validateUserProfilePayload,
 } from './src/main/leaderboard';
+import { BOOTSTRAPPED_ADMIN_EMAIL, validatePlayerStatsPayload } from './src/main/elo';
 
 const rulesText = fs.readFileSync('firestore.rules', 'utf8');
 const blueprint = JSON.parse(fs.readFileSync('firebase-blueprint.json', 'utf8'));
 
-test('firestore.rules enforces default-deny safety net, Eight Pillars, and all blueprint collections', () => {
+test('firestore.rules enforces default-deny safety net, Eight Pillars, admin, ban gate, and all blueprint collections', () => {
   assert.ok(rulesText.includes("rules_version = '2';"));
   assert.ok(rulesText.includes('match /{document=**} {\n      allow read, write: if false;'));
   assert.ok(rulesText.includes('request.auth.token.email_verified == true'));
+  assert.ok(rulesText.includes(BOOTSTRAPPED_ADMIN_EMAIL));
   assert.ok(rulesText.includes('isValidUserProfile(incoming())'));
+  assert.ok(rulesText.includes('isValidPlayerStats(incoming())'));
   assert.ok(rulesText.includes('isValidRaceTimeEntry(incoming())'));
   assert.ok(rulesText.includes('isValidRaceGhost(incoming())'));
+  assert.ok(rulesText.includes('isCallerNotBanned()'));
   assert.ok(rulesText.includes('allow list: if false;'));
   assert.ok(rulesText.includes('allow list: if existing().isPublic == true;'));
-  assert.ok(rulesText.includes('allow update: if false;\n      allow delete: if false;'));
+  assert.ok(rulesText.includes('allow update: if false;\n      allow delete: if isAdmin() && isValidId(runId);'));
 
   // Every collection in firebase-blueprint.json has a matching rules block
   for (const path of Object.keys(blueprint.firestore)) {
@@ -31,7 +35,7 @@ test('firestore.rules enforces default-deny safety net, Eight Pillars, and all b
   }
 });
 
-test('Dirty Dozen payload constraints reject spoofing, shadow fields, negative times, and ID poisoning', () => {
+test('Dirty Dozen payload constraints reject spoofing, shadow fields, negative times, out-of-range Elo, and ID poisoning', () => {
   // ID poisoning
   assert.notEqual(
     validateUserProfilePayload({
@@ -46,6 +50,32 @@ test('Dirty Dozen payload constraints reject spoofing, shadow fields, negative t
       uid: 'bad/uid$1',
       displayName: 'Driver',
       carColor: '#EF4444',
+    }),
+    null
+  );
+
+  // PlayerStats Elo out of bounds or invalid banReason
+  assert.notEqual(
+    validatePlayerStatsPayload({
+      uid: 'uid1',
+      displayName: 'Driver',
+      carColor: '#EF4444',
+      elo: -5,
+      racesCompleted: 0,
+      isBanned: false,
+      isPublic: true,
+    }),
+    null
+  );
+  assert.notEqual(
+    validatePlayerStatsPayload({
+      uid: 'uid1',
+      displayName: 'Driver',
+      carColor: '#EF4444',
+      elo: 20000,
+      racesCompleted: 0,
+      isBanned: false,
+      isPublic: true,
     }),
     null
   );

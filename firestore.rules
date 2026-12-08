@@ -36,6 +36,18 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == '8969985@student.triamudom.ac.th' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isCallerNotBanned() {
+      return !exists(/databases/$(database)/documents/playerStats/$(request.auth.uid))
+        || get(/databases/$(database)/documents/playerStats/$(request.auth.uid)).data.isBanned == false;
+    }
+
     function isHexColor(val) {
       return val is string && val.size() == 7 && val.matches('^#[0-9a-fA-F]{6}$');
     }
@@ -49,6 +61,49 @@ service cloud.firestore {
         && data.displayName.size() >= 1
         && data.displayName.size() <= 32
         && isHexColor(data.carColor)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlayerStats(data) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'carColor',
+          'elo',
+          'racesCompleted',
+          'isBanned',
+          'isPublic',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'carColor',
+          'elo',
+          'racesCompleted',
+          'isBanned',
+          'banReason',
+          'isPublic',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 32
+        && isHexColor(data.carColor)
+        && data.elo is number
+        && data.elo >= 0
+        && data.elo <= 10000
+        && data.racesCompleted is number
+        && data.racesCompleted >= 0
+        && data.racesCompleted <= 1000000
+        && data.isBanned is bool
+        && (!('banReason' in data) || (data.banReason is string && data.banReason.size() <= 200))
+        && data.isPublic is bool
+        && data.isPublic == true
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -190,7 +245,74 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Global Leaderboard Runs (every completed race time of each player, immutable)
+    // Public Competitive Elo & Moderation Status
+    match /playerStats/{playerUid} {
+      allow get: if isValidId(playerUid) && (existing().isPublic == true || isOwner(playerUid) || isAdmin());
+      allow list: if existing().isPublic == true;
+      allow create: if isVerifiedUser()
+        && isValidId(playerUid)
+        && isValidPlayerStats(incoming())
+        && incoming().uid == playerUid
+        && incoming().isPublic == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().uid == request.auth.uid
+            && incoming().isBanned == false
+            && incoming().elo == 1000
+            && incoming().racesCompleted == 0
+            && !('banReason' in incoming())
+          )
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(playerUid)
+        && isValidPlayerStats(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().isPublic == existing().isPublic
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'carColor',
+              'elo',
+              'racesCompleted',
+              'isBanned',
+              'banReason',
+              'updatedAt'
+            ])
+          ) || (
+            isVerifiedOwner(playerUid)
+            && existing().isBanned == false
+            && incoming().isBanned == false
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'carColor',
+              'elo',
+              'racesCompleted',
+              'updatedAt'
+            ])
+            && incoming().elo >= existing().elo - 250
+            && incoming().elo <= existing().elo + 250
+            && incoming().racesCompleted >= existing().racesCompleted
+            && incoming().racesCompleted <= existing().racesCompleted + 1
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Trusted Admin Role Markers
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    // Global Leaderboard Runs (immutable, ban-gated create, admin-deletable)
     match /raceTimes/{runId} {
       allow get: if isValidId(runId) && existing().isPublic == true;
       allow list: if existing().isPublic == true;
@@ -199,12 +321,13 @@ service cloud.firestore {
         && isValidRaceTimeEntry(incoming())
         && incoming().playerUid == request.auth.uid
         && incoming().isPublic == true
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && isCallerNotBanned();
       allow update: if false;
-      allow delete: if false;
+      allow delete: if isAdmin() && isValidId(runId);
     }
 
-    // Global Leaderboard Ghosts (atomic 1:1 replay frames linked to raceTimes/{runId}, immutable)
+    // Global Leaderboard Ghosts (atomic 1:1 replay frames linked to raceTimes/{runId}, ban-gated, admin-deletable)
     match /raceGhosts/{runId} {
       allow get: if isValidId(runId) && existing().isPublic == true;
       allow list: if existing().isPublic == true;
@@ -215,11 +338,12 @@ service cloud.firestore {
         && incoming().playerUid == request.auth.uid
         && incoming().isPublic == true
         && incoming().createdAt == request.time
+        && isCallerNotBanned()
         && existsAfter(/databases/$(database)/documents/raceTimes/$(runId))
         && getAfter(/databases/$(database)/documents/raceTimes/$(runId)).data.playerUid == request.auth.uid
         && getAfter(/databases/$(database)/documents/raceTimes/$(runId)).data.seed == incoming().seed;
       allow update: if false;
-      allow delete: if false;
+      allow delete: if isAdmin() && isValidId(runId);
     }
   }
 }

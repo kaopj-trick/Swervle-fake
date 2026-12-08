@@ -11,7 +11,7 @@ import type {
 
 export const PHYSICS_CONSTANTS = {
   FIXED_DT: 1 / 60,
-  GRAVITY: 34.0,
+  GRAVITY: 38.5,
   NORMAL_FORWARD_ACCEL: 15.5 / 1.5,
   NORMAL_MAX_FORWARD_SPEED: 86.0,
   NORMAL_BACKWARD_ACCEL: 12.5 / 1.5,
@@ -35,12 +35,12 @@ export const PHYSICS_CONSTANTS = {
   ROLL_TIPPED_THRESHOLD: 1.15, // ~66 deg -> vehicle is on its side/roof
   PITCH_TIP_ANGLE: 0.72,
   PITCH_TIPPED_THRESHOLD: 1.15,
-  SUSPENSION_STIFFNESS: 15.5,
-  ROLL_DAMPING: 2.8,
-  PITCH_STIFFNESS: 19.0,
-  PITCH_DAMPING: 2.6,
-  CG_ROLL_GAIN: 0.125,
-  CG_PITCH_GAIN: 0.085,
+  SUSPENSION_STIFFNESS: 17.0,
+  ROLL_DAMPING: 3.0,
+  PITCH_STIFFNESS: 20.0,
+  PITCH_DAMPING: 2.7,
+  CG_ROLL_GAIN: 0.116,
+  CG_PITCH_GAIN: 0.082,
   GRAVITY_TIP_TORQUE: 11.5,
   OFF_WHEEL_BOUNCE_RESTITUTION: 0.34,
   OFF_WHEEL_BOUNCE_MIN_IMPACT: 6.0,
@@ -61,19 +61,19 @@ interface SurfacePhysicsParams {
 
 export const SURFACE_PARAMS: Record<SurfaceType, SurfacePhysicsParams> = {
   asphalt: {
-    lateralGrip: 7.8,
+    lateralGrip: 8.6,
     rollingDrag: 0.22,
     accelMult: 1.0,
     turnMult: 1.0,
   },
   dirt: {
-    lateralGrip: 3.6,
+    lateralGrip: 4.0,
     rollingDrag: 0.36,
     accelMult: 0.9,
     turnMult: 0.9,
   },
   ice: {
-    lateralGrip: 1.05,
+    lateralGrip: 1.15,
     rollingDrag: 0.08,
     accelMult: 0.72,
     turnMult: 0.62,
@@ -472,7 +472,7 @@ export function stepVehiclePhysics(
         rampBoostCooldown = 0.45;
       } else {
         const drop = y - postQuery.groundY;
-        if (drop > 0.55) {
+        if (drop > 0.68) {
           grounded = false;
           airTime = 0;
         } else {
