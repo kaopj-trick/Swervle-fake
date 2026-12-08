@@ -1,5 +1,7 @@
+import { resolveCarBarrierCollisions } from './barriers';
 import { sampleTrackAt } from './trackGen';
 import type {
+  BarrierObject,
   ControlInput,
   SurfaceQueryResult,
   SurfaceType,
@@ -10,9 +12,9 @@ import type {
 export const PHYSICS_CONSTANTS = {
   FIXED_DT: 1 / 60,
   GRAVITY: 34.0,
-  NORMAL_FORWARD_ACCEL: 15.5,
+  NORMAL_FORWARD_ACCEL: 15.5 / 1.5,
   NORMAL_MAX_FORWARD_SPEED: 86.0,
-  NORMAL_BACKWARD_ACCEL: 12.5,
+  NORMAL_BACKWARD_ACCEL: 12.5 / 1.5,
   NORMAL_BACKWARD_SPEED_LIMIT: 38.0,
   FRENZY_SPEED_THRESHOLD: 30.0,
   FRENZY_ACCEL_MULTIPLIER: 2.0,
@@ -22,8 +24,8 @@ export const PHYSICS_CONSTANTS = {
   RAMP_SPEED_BOOST: 1.22,
   MAX_GEAR: 7,
   GEAR_BOOST_DURATION: 0.36,
-  GEAR_BOOST_IMPULSE: 1.4,
-  GEAR_BOOST_ACCEL_BONUS: 10.0,
+  GEAR_BOOST_IMPULSE: 1.4 / 1.5,
+  GEAR_BOOST_ACCEL_BONUS: 10.0 / 1.5,
   AIR_PITCH_TORQUE: 5.4,
   AIR_PITCH_DAMPING: 1.8,
   AIR_ROLL_TORQUE: 9.8,
@@ -31,9 +33,14 @@ export const PHYSICS_CONSTANTS = {
   TIP_RECOVERY_ROLL_TORQUE: 12.5,
   ROLL_TIP_ANGLE: 0.70, // ~40 deg center-of-mass balance angle
   ROLL_TIPPED_THRESHOLD: 1.15, // ~66 deg -> vehicle is on its side/roof
-  SUSPENSION_STIFFNESS: 16.5,
-  ROLL_DAMPING: 5.8,
-  CG_ROLL_GAIN: 0.112,
+  PITCH_TIP_ANGLE: 0.72,
+  PITCH_TIPPED_THRESHOLD: 1.15,
+  SUSPENSION_STIFFNESS: 15.5,
+  ROLL_DAMPING: 2.8,
+  PITCH_STIFFNESS: 19.0,
+  PITCH_DAMPING: 2.6,
+  CG_ROLL_GAIN: 0.125,
+  CG_PITCH_GAIN: 0.085,
   GRAVITY_TIP_TORQUE: 11.5,
   OFF_WHEEL_BOUNCE_RESTITUTION: 0.34,
   OFF_WHEEL_BOUNCE_MIN_IMPACT: 6.0,
@@ -172,11 +179,13 @@ export function stepVehiclePhysics(
   input: ControlInput,
   track: TrackData,
   dt: number = PHYSICS_CONSTANTS.FIXED_DT,
-  customSampler?: (x: number, z: number, hintIdx: number) => SurfaceQueryResult
+  customSampler?: (x: number, z: number, hintIdx: number) => SurfaceQueryResult,
+  barriers?: BarrierObject[]
 ): VehicleState {
   const sampler =
     customSampler ??
     ((x: number, z: number, hintIdx: number) => sampleTrackAt(track, x, z, hintIdx));
+  const activeBarriers = barriers ?? (customSampler ? [] : track.barriers);
 
   let {
     x,
@@ -219,6 +228,7 @@ export function stepVehiclePhysics(
   // Decompose current horizontal velocity in vehicle local frame
   let vForward = vx * fx + vz * fz;
   let vLateral = vx * rx + vz * rz;
+  const forwardSpeedBefore = vForward;
   const backwardSpeedBefore = Math.max(0, -vForward);
 
   // Query current surface under vehicle
@@ -417,6 +427,7 @@ export function stepVehiclePhysics(
   const subDt = dt / subSteps;
 
   let postQuery = query;
+  let landingImpactVy = 0;
   for (let s = 0; s < subSteps; s++) {
     x += vx * subDt;
     z += vz * subDt;
@@ -429,19 +440,19 @@ export function stepVehiclePhysics(
     postQuery = sampler(x, z, nearestSampleIndex);
     nearestSampleIndex = postQuery.nearestSampleIndex;
 
-    // Soft guardrail lateral collision response
-    if (postQuery.wallPushX !== 0 || postQuery.wallPushZ !== 0) {
-      x += postQuery.wallPushX;
-      z += postQuery.wallPushZ;
-      const pushLen = Math.hypot(postQuery.wallPushX, postQuery.wallPushZ) || 1;
-      const pnx = postQuery.wallPushX / pushLen;
-      const pnz = postQuery.wallPushZ / pushLen;
-      const vn = vx * pnx + vz * pnz;
-      if (vn < 0) {
-        vx -= 1.25 * vn * pnx;
-        vz -= 1.25 * vn * pnz;
-        vx *= 0.92;
-        vz *= 0.92;
+    // Independent 3D BarrierObject OBB collision response
+    if (activeBarriers.length > 0) {
+      const col = resolveCarBarrierCollisions(
+        { x, y, z, vx, vz, frenzyMode },
+        activeBarriers
+      );
+      if (col.hitCount > 0) {
+        x = col.x;
+        z = col.z;
+        vx = col.vx;
+        vz = col.vz;
+        postQuery = sampler(x, z, nearestSampleIndex);
+        nearestSampleIndex = postQuery.nearestSampleIndex;
       }
     }
 
@@ -505,6 +516,7 @@ export function stepVehiclePhysics(
           grounded = true;
           airTime = 0;
           vy = 0;
+          landingImpactVy = Math.max(landingImpactVy, impactSpeed);
           if (!landedOnWheels) {
             tippedOver = true;
           }
@@ -519,6 +531,11 @@ export function stepVehiclePhysics(
   const finalLateralSpeed = vx * nrx + vz * nrz;
   const totalSpeed = Math.hypot(vx, vy, vz);
   const finalFrenzy = evaluateFrenzyMode(finalBackwardSpeed, input.reverse);
+  const longitudinalAccel = clamp(
+    (finalForwardSpeed - forwardSpeedBefore) / Math.max(dt, 1e-4),
+    -65,
+    65
+  );
 
   // Pitch & Roll Rotational Dynamics
   if (!grounded) {
@@ -565,15 +582,56 @@ export function stepVehiclePhysics(
       tippedOver = false;
     }
   } else {
-    // Grounded upright: Pitch follows terrain normal; Roll evolves from real physics & momentum!
+    // Grounded upright: Unlocked pitch & roll suspension evolves freely via momentum,
+    // longitudinal/lateral weight transfer, landing compression, and road wobble (no flat lock!)
     const forwardSlope = -(postQuery.nx * nfx + postQuery.nz * nfz);
     const targetPitch = Math.asin(clamp(forwardSlope, -0.6, 0.6));
-    angularVelX = lerp(angularVelX, 0, clamp(dt * 12, 0, 1));
-    pitch = lerp(pitch, targetPitch, clamp(dt * 12, 0, 1));
+    const relPitch = normalizeAngle(pitch - targetPitch);
 
     const sideSlope = postQuery.nx * nrx + postQuery.nz * nrz;
     const terrainBankRoll = Math.asin(clamp(-sideSlope, -0.45, 0.45));
     const relRoll = normalizeAngle(roll - terrainBankRoll);
+
+    // Subtle suspension/tire compliance wobble while rolling over terrain/pavement
+    const speedFactor = clamp(horizSpeed / 35, 0, 1.4);
+    const roughness = surface === 'dirt' ? 1.55 : surface === 'ice' ? 0.95 : 0.72;
+    const roadPitchWobble =
+      horizSpeed > 1.5
+        ? Math.sin(wheelSpin * 0.95 + x * 0.19) * 0.45 * speedFactor * roughness
+        : 0;
+    const roadRollWobble =
+      horizSpeed > 1.5
+        ? Math.sin(wheelSpin * 0.72 + z * 0.23) * 0.42 * speedFactor * roughness
+        : 0;
+
+    // Suspension compression impulse when landing onto wheels
+    if (landingImpactVy > 1.5) {
+      angularVelX -= clamp(landingImpactVy * 0.13, 0, 2.8);
+      angularVelZ +=
+        Math.sin(x * 1.1 + z * 0.9) * clamp(landingImpactVy * 0.08, 0, 1.8);
+    }
+
+    // Weight transfer in pitch: throttle squats rear (+pitch), braking/reversing dives nose (-pitch)
+    const pitchTransferTorque =
+      longitudinalAccel * PHYSICS_CONSTANTS.CG_PITCH_GAIN;
+    let pitchStabilityTorque: number;
+    if (Math.abs(relPitch) < PHYSICS_CONSTANTS.PITCH_TIP_ANGLE) {
+      pitchStabilityTorque = -PHYSICS_CONSTANTS.PITCH_STIFFNESS * relPitch;
+    } else {
+      pitchStabilityTorque =
+        Math.sign(relPitch) *
+        PHYSICS_CONSTANTS.GRAVITY_TIP_TORQUE *
+        Math.sin(Math.min(Math.PI * 0.5, Math.abs(relPitch)));
+    }
+
+    const pitchAccel =
+      pitchTransferTorque +
+      pitchStabilityTorque +
+      roadPitchWobble -
+      PHYSICS_CONSTANTS.PITCH_DAMPING * angularVelX;
+
+    angularVelX += pitchAccel * dt;
+    pitch = normalizeAngle(pitch + angularVelX * dt);
 
     // Overturning torque from lateral tire force acting at center-of-mass height
     const overturnTorque =
@@ -595,13 +653,18 @@ export function stepVehiclePhysics(
 
     const rollAccel =
       overturnTorque +
-      stabilityTorque -
+      stabilityTorque +
+      roadRollWobble -
       PHYSICS_CONSTANTS.ROLL_DAMPING * angularVelZ;
 
     angularVelZ += rollAccel * dt;
     roll = normalizeAngle(roll + angularVelZ * dt);
 
-    if (Math.abs(roll) >= PHYSICS_CONSTANTS.ROLL_TIPPED_THRESHOLD) {
+    if (
+      Math.abs(roll) >= PHYSICS_CONSTANTS.ROLL_TIPPED_THRESHOLD ||
+      Math.abs(pitch) >= PHYSICS_CONSTANTS.PITCH_TIPPED_THRESHOLD ||
+      Math.cos(pitch) * Math.cos(roll) < 0.42
+    ) {
       tippedOver = true;
     }
   }

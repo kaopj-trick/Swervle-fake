@@ -1,4 +1,4 @@
-import type { BiomeType, GhostFrame, MapMode } from './types';
+import type { BiomeType, GhostFrame, GhostRecording, MapMode } from './types';
 
 export const BLUEPRINT_LIMITS = {
   UID_MAX: 128,
@@ -304,10 +304,12 @@ export function selectLeaderboardGhostEntries(
   options?: {
     pinnedRunId?: string | null;
     maxGhosts?: number;
+    includeOwnFallback?: boolean;
   }
 ): LeaderboardEntry[] {
   const maxGhosts = Math.max(1, options?.maxGhosts ?? 4);
   const pinnedRunId = options?.pinnedRunId ?? null;
+  const includeOwnFallback = Boolean(options?.includeOwnFallback);
   const scoped = filterAndSortLeaderboard(entries, { seedFilter: seed }).filter(
     (entry) => entry.hasGhost === true
   );
@@ -337,7 +339,60 @@ export function selectLeaderboardGhostEntries(
     seenPlayers.add(entry.playerUid);
   }
 
+  // Optional fallback when no local PB exists and no other players have recorded ghosts yet
+  if (includeOwnFallback && selected.length === 0 && currentUserUid) {
+    const ownBest = scoped.find((e) => e.playerUid === currentUserUid);
+    if (ownBest) {
+      selected.push(ownBest);
+    }
+  }
+
   return selected;
+}
+
+export function mergeGhostRecordings(
+  remoteGhosts: GhostRecording[],
+  localGhost: GhostRecording | null,
+  pinnedRunId?: string | null,
+  maxGhosts: number = 6
+): GhostRecording[] {
+  const merged: GhostRecording[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushUnique = (ghost: GhostRecording) => {
+    if (merged.length >= maxGhosts) return;
+    if (!ghost.frames || ghost.frames.length === 0) return;
+    const key = ghost.id
+      ? `id:${ghost.id}`
+      : `local:${ghost.seed}:${ghost.timeMs}:${ghost.createdAt}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    merged.push(ghost);
+  };
+
+  if (pinnedRunId) {
+    const pinned = remoteGhosts.find((g) => g.id === pinnedRunId);
+    if (pinned) pushUnique(pinned);
+  }
+
+  for (const g of remoteGhosts) {
+    pushUnique(g);
+  }
+
+  if (localGhost) {
+    pushUnique(localGhost);
+  }
+
+  return merged;
+}
+
+export function getGhostListSignature(ghosts: GhostRecording[]): string {
+  return ghosts
+    .map(
+      (g) =>
+        `${g.id ?? 'local'}:${g.seed}:${g.timeMs}:${g.label ?? ''}:${g.carColor}:${g.frames.length}`
+    )
+    .join('|');
 }
 
 export function filterAndSortLeaderboard(

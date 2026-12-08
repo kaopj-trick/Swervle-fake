@@ -459,6 +459,7 @@ export async function fetchTrackLeaderboardGhosts(
   options?: {
     pinnedRunId?: string | null;
     maxGhosts?: number;
+    includeOwnFallback?: boolean;
   }
 ): Promise<GhostRecording[]> {
   const targets = selectLeaderboardGhostEntries(

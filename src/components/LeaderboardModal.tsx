@@ -28,6 +28,7 @@ interface LeaderboardModalProps {
   onSignIn: () => Promise<void>;
   onPlaySeed: (seed: string) => void;
   onRaceGhost: (entry: LeaderboardEntry) => void;
+  onRaceTrackGhosts?: () => void;
   onClose: () => void;
 }
 
@@ -51,6 +52,7 @@ export function LeaderboardModal({
   onSignIn,
   onPlaySeed,
   onRaceGhost,
+  onRaceTrackGhosts,
   onClose,
 }: LeaderboardModalProps) {
   const [scope, setScope] = useState<ScopeMode>('track');
@@ -85,6 +87,28 @@ export function LeaderboardModal({
   const groupedPlayers = useMemo(
     () => groupLeaderboardByPlayer(entries, seedFilter),
     [entries, seedFilter]
+  );
+
+  const trackGhostPlayerCount = useMemo(() => {
+    const uids = new Set<string>();
+    for (const e of entries) {
+      if (e.seed === currentSeed && e.hasGhost === true) {
+        if (!user || e.playerUid !== user.uid) {
+          uids.add(e.playerUid);
+        }
+      }
+    }
+    return uids.size;
+  }, [entries, currentSeed, user]);
+
+  const anyTrackGhosts = useMemo(
+    () => entries.some((e) => e.seed === currentSeed && e.hasGhost === true),
+    [entries, currentSeed]
+  );
+
+  const hasGhostlessRunsInScope = useMemo(
+    () => rankedRuns.some((r) => !r.hasGhost),
+    [rankedRuns]
   );
 
   const handleSignIn = async () => {
@@ -199,6 +223,21 @@ export function LeaderboardModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onRaceTrackGhosts && anyTrackGhosts && (
+              <button
+                type="button"
+                onClick={onRaceTrackGhosts}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold transition-colors whitespace-nowrap"
+              >
+                <Ghost className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>
+                  {trackGhostPlayerCount > 0
+                    ? `Race ${trackGhostPlayerCount} ${trackGhostPlayerCount === 1 ? 'Opponent Ghost' : 'Opponent Ghosts'}`
+                    : 'Race Saved Ghost'}
+                </span>
+              </button>
+            )}
+
             {viewMode === 'all-runs' && availablePlayers.length > 0 && (
               <select
                 aria-label="Filter by player"
@@ -247,6 +286,13 @@ export function LeaderboardModal({
         {(error || signInError) && (
           <div className="px-3.5 py-2.5 rounded-lg bg-rose-950/50 border border-rose-800 text-xs text-rose-300">
             {signInError || error}
+          </div>
+        )}
+
+        {/* Ghost availability info when older ghostless runs are present */}
+        {hasGhostlessRunsInScope && (
+          <div className="px-3 py-2 rounded-lg bg-slate-950/90 border border-slate-800 text-[11px] text-slate-400">
+            Runs marked <span className="text-slate-300 font-semibold">No Ghost</span> were saved on an older app build. Finishing a race on the latest version saves a raceable ghost automatically.
           </div>
         )}
 
@@ -340,6 +386,7 @@ export function LeaderboardModal({
                         <button
                           type="button"
                           onClick={() => onRaceGhost(entry)}
+                          aria-label={`Race Ghost ${entry.playerName} ${formatRaceTime(entry.timeMs)}`}
                           className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold transition-colors whitespace-nowrap ${
                             pinnedGhostRunId === entry.id
                               ? 'bg-cyan-500 text-slate-950'
@@ -347,18 +394,28 @@ export function LeaderboardModal({
                           }`}
                         >
                           <Ghost className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Race Ghost</span>
+                          <span>
+                            {pinnedGhostRunId === entry.id ? 'Target Ghost' : 'Race Ghost'}
+                          </span>
                         </button>
                       ) : entry.seed !== currentSeed ? (
                         <button
                           type="button"
                           onClick={() => onPlaySeed(entry.seed)}
+                          title="Play this track (no ghost saved for this older run)"
                           className="flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold transition-colors whitespace-nowrap"
                         >
                           <Play className="w-3 h-3 fill-current" aria-hidden="true" />
                           <span>Race</span>
                         </button>
-                      ) : null}
+                      ) : (
+                        <span
+                          title="Recorded on an older app build before ghost saving was enabled"
+                          className="px-2 py-1 rounded bg-slate-950 border border-slate-800 text-[11px] font-medium text-slate-500 whitespace-nowrap"
+                        >
+                          No Ghost
+                        </span>
+                      )}
                     </div>
                   </div>
                 );
@@ -444,7 +501,8 @@ export function LeaderboardModal({
                       ) : (
                         <div
                           key={run.id}
-                          className="px-2.5 py-1 rounded bg-slate-950 border border-slate-800 flex items-center gap-1.5 text-xs"
+                          title="Recorded before ghost saving was enabled"
+                          className="px-2.5 py-1 rounded bg-slate-950 border border-slate-800 flex items-center gap-1.5 text-xs opacity-75"
                         >
                           <span className="text-slate-500 font-mono-tabular">
                             {rIdx + 1}.

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   filterAndSortLeaderboard,
   formatFirebaseAuthError,
+  getGhostListSignature,
   groupLeaderboardByPlayer,
+  mergeGhostRecordings,
   prepareGhostFramesForFirestore,
   sanitizeDisplayName,
   sanitizeHexColor,
@@ -14,7 +16,7 @@ import {
   validateUserProfilePayload,
   type LeaderboardEntry,
 } from './leaderboard';
-import type { GhostFrame } from './types';
+import type { GhostFrame, GhostRecording } from './types';
 
 const SAMPLE_ENTRIES: LeaderboardEntry[] = [
   {
@@ -294,4 +296,56 @@ test('selectLeaderboardGhostEntries selects fastest distinct other players and r
     withPinned.map((e) => e.id),
     ['run_1', 'run_2']
   );
+
+  // Own fallback picks signed-in user's fastest cloud ghost when no opponents have ghosts
+  const soloOnly = extra.filter((e) => e.playerUid === 'uid_alice');
+  const ownFallback = selectLeaderboardGhostEntries(
+    soloOnly,
+    'DAILY-2026-12-02',
+    'uid_alice',
+    { includeOwnFallback: true }
+  );
+  assert.deepEqual(
+    ownFallback.map((e) => e.id),
+    ['run_3']
+  );
+});
+
+test('mergeGhostRecordings deduplicates, prioritizes pinned ghost, and builds stable signature', () => {
+  const mkGhost = (id: string | undefined, label: string, timeMs: number): GhostRecording => ({
+    id,
+    seed: 'DAILY-2026-12-02',
+    timeMs,
+    carColor: '#06B6D4',
+    createdAt: '2026-12-02T00:00:00.000Z',
+    label,
+    frames: [
+      {
+        t: 0,
+        x: 0,
+        y: 0,
+        z: 0,
+        yaw: 0,
+        pitch: 0,
+        roll: 0,
+        steerAngle: 0,
+        frenzyMode: false,
+      },
+    ],
+  });
+
+  const g1 = mkGhost('run_1', 'Alice', 16000);
+  const g2 = mkGhost('run_2', 'Bob', 15000);
+  const local = mkGhost(undefined, 'YOU (PB)', 17000);
+
+  const merged = mergeGhostRecordings([g1, g2, g1], local, 'run_2');
+  assert.equal(merged.length, 3);
+  assert.deepEqual(
+    merged.map((g) => g.label),
+    ['Bob', 'Alice', 'YOU (PB)']
+  );
+
+  const sig1 = getGhostListSignature(merged);
+  const sig2 = getGhostListSignature([g2, g1, local]);
+  assert.equal(sig1, sig2);
 });

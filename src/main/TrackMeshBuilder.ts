@@ -361,42 +361,6 @@ export function buildTrackScene(
   group.add(skirtMesh);
   disposables.push(skirtGeo, skirtMat);
 
-  // Guardrail posts & rails on flagged turns/bridges (InstancedMesh for low draw calls)
-  const railSegments: Array<{ x: number; y: number; z: number; yaw: number }> = [];
-  for (let i = 1; i < samples.length - 1; i += 2) {
-    const s = samples[i];
-    if (!s.hasGuardrail) continue;
-    const yaw = Math.atan2(-s.tx, -s.tz);
-    for (const side of [-1, 1]) {
-      railSegments.push({
-        x: s.x + s.rx * side * (s.halfWidth + 0.15),
-        y: s.y + 0.45,
-        z: s.z + s.rz * side * (s.halfWidth + 0.15),
-        yaw,
-      });
-    }
-  }
-  if (railSegments.length > 0) {
-    const railGeo = new THREE.BoxGeometry(0.24, 0.65, 3.8);
-    const railMat = new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      roughness: 0.4,
-      metalness: 0.5,
-    });
-    const railInst = new THREE.InstancedMesh(railGeo, railMat, railSegments.length);
-    const dummy = new THREE.Object3D();
-    railSegments.forEach((seg, idx) => {
-      dummy.position.set(seg.x, seg.y, seg.z);
-      dummy.rotation.set(0, seg.yaw, 0);
-      dummy.updateMatrix();
-      railInst.setMatrixAt(idx, dummy.matrix);
-    });
-    railInst.instanceMatrix.needsUpdate = true;
-    railInst.computeBoundingSphere();
-    group.add(railInst);
-    disposables.push(railGeo, railMat);
-  }
-
   // 3. Glowing boost chevron strips on ramps
   const rampStripMat = new THREE.MeshStandardMaterial({
     color: 0xf59e0b,

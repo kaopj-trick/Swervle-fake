@@ -154,7 +154,7 @@ test('Frenzy Mode full physics simulation: 2x accel, uncapped speed (>500), rele
   assert.equal(beforeFrenzyTick.frenzyMode, true);
 
   let s = beforeFrenzyTick;
-  for (let i = 0; i < 1000; i++) {
+  for (let i = 0; i < 1500; i++) {
     s = stepVehiclePhysics(
       s,
       reverseInput,
@@ -737,6 +737,77 @@ test('Pre-race countdown progresses 3 -> 2 -> 1 -> GO -> null cleanly', () => {
   assert.equal(cd.phase, null);
   assert.equal(step.changedPhase, null);
 });
+
+test('Acceleration is 1.5x slower and flat driving unlocks pitch/roll orientation with wobbly suspension', () => {
+  assert.ok(Math.abs(PHYSICS_CONSTANTS.NORMAL_FORWARD_ACCEL - 15.5 / 1.5) < 1e-6);
+  assert.ok(Math.abs(PHYSICS_CONSTANTS.NORMAL_BACKWARD_ACCEL - 12.5 / 1.5) < 1e-6);
+
+  const track = generateTrack('UNIT-TEST-WOBBLE', 'seeded');
+  const flatAsphalt = makeFlatSampler('asphalt');
+
+  // 1. Flat driving does not snap/lock a tilted pitch straight to 0; it wobbles through equilibrium
+  let tilted = createInitialVehicleState(track);
+  tilted.x = 0;
+  tilted.y = 0;
+  tilted.z = 0;
+  tilted.yaw = 0;
+  tilted.pitch = 0.35;
+  tilted.vz = -40;
+
+  let sawNegativeOvershoot = false;
+  for (let i = 0; i < 60; i++) {
+    tilted = stepVehiclePhysics(
+      tilted,
+      FLAT_INPUT,
+      track,
+      PHYSICS_CONSTANTS.FIXED_DT,
+      flatAsphalt
+    );
+    if (tilted.pitch < -0.04) {
+      sawNegativeOvershoot = true;
+    }
+  }
+  assert.equal(
+    sawNegativeOvershoot,
+    true,
+    'Unlocked flat suspension should overshoot and wobble rather than locking pitch to 0'
+  );
+
+  // 2. Throttle squats rear (+pitch) and braking dives nose (-pitch) on flat ground
+  let accelCar = createInitialVehicleState(track);
+  accelCar.x = 0;
+  accelCar.y = 0;
+  accelCar.z = 0;
+  accelCar.yaw = 0;
+  for (let i = 0; i < 15; i++) {
+    accelCar = stepVehiclePhysics(
+      accelCar,
+      { ...FLAT_INPUT, throttle: true },
+      track,
+      PHYSICS_CONSTANTS.FIXED_DT,
+      flatAsphalt
+    );
+  }
+  assert.ok(accelCar.pitch > 0.01, `Throttle should squat nose up (> 0.01), got ${accelCar.pitch}`);
+
+  let brakeCar = createInitialVehicleState(track);
+  brakeCar.x = 0;
+  brakeCar.y = 0;
+  brakeCar.z = 0;
+  brakeCar.yaw = 0;
+  brakeCar.vz = -50;
+  for (let i = 0; i < 12; i++) {
+    brakeCar = stepVehiclePhysics(
+      brakeCar,
+      { ...FLAT_INPUT, reverse: true },
+      track,
+      PHYSICS_CONSTANTS.FIXED_DT,
+      flatAsphalt
+    );
+  }
+  assert.ok(brakeCar.pitch < -0.05, `Braking should dive nose down (< -0.05), got ${brakeCar.pitch}`);
+});
+
 
 
 

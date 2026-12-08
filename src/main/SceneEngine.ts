@@ -12,6 +12,11 @@ import {
   PHYSICS_CONSTANTS,
   stepVehiclePhysics,
 } from './physics';
+import { cloneBarriers, stepBarriers } from './barriers';
+import {
+  buildBarriersScene,
+  type BuiltBarriersScene,
+} from './BarrierMeshBuilder';
 import {
   createCountdownState,
   createRaceSession,
@@ -22,8 +27,10 @@ import {
   type CountdownState,
   type RaceSessionState,
 } from './raceSession';
+import { sampleTrackAt } from './trackGen';
 import { buildTrackScene, type BuiltTrackScene } from './TrackMeshBuilder';
 import type {
+  BarrierObject,
   CameraMode,
   ControlInput,
   CountdownPhase,
@@ -117,7 +124,9 @@ export class SceneEngine {
   private sound = new SoundEngine();
 
   private track: TrackData;
+  private barriers: BarrierObject[] = [];
   private builtTrack: BuiltTrackScene | null = null;
+  private builtBarriers: BuiltBarriersScene | null = null;
   private carRig: CarVisualRig;
   private ghostSlots: {
     recording: GhostRecording;
@@ -284,6 +293,7 @@ export class SceneEngine {
     }
     this.scene.add(this.particleMesh);
 
+    this.barriers = cloneBarriers(this.track.barriers);
     this.vehicle = createInitialVehicleState(this.track);
     this.session = createRaceSession(this.track);
     this.rebuildTrackMesh();
@@ -425,9 +435,18 @@ export class SceneEngine {
       this.builtTrack.dispose();
       this.builtTrack = null;
     }
+    if (this.builtBarriers) {
+      this.scene.remove(this.builtBarriers.group);
+      this.builtBarriers.dispose();
+      this.builtBarriers = null;
+    }
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.builtTrack = buildTrackScene(this.track, maxAniso);
     this.scene.add(this.builtTrack.group);
+
+    this.barriers = cloneBarriers(this.track.barriers);
+    this.builtBarriers = buildBarriersScene(this.barriers, maxAniso);
+    this.scene.add(this.builtBarriers.group);
 
     this.scene.background = new THREE.Color(this.builtTrack.palette.skyColor);
     this.scene.fog = new THREE.FogExp2(this.builtTrack.palette.fogColor, 0.0026);
@@ -451,6 +470,8 @@ export class SceneEngine {
   }
 
   resetRun(): void {
+    this.barriers = cloneBarriers(this.track.barriers);
+    this.builtBarriers?.sync(this.barriers);
     this.vehicle = createInitialVehicleState(this.track);
     this.session = createRaceSession(this.track);
     this.countdown = createCountdownState();
@@ -902,7 +923,12 @@ export class SceneEngine {
             prevVehicle,
             input,
             this.track,
-            PHYSICS_CONSTANTS.FIXED_DT
+            PHYSICS_CONSTANTS.FIXED_DT,
+            undefined,
+            this.barriers
+          );
+          stepBarriers(this.barriers, PHYSICS_CONSTANTS.FIXED_DT, (bx, bz, idx) =>
+            sampleTrackAt(this.track, bx, bz, idx).groundY
           );
 
         // Gear upshift boost audio cue
@@ -984,6 +1010,7 @@ export class SceneEngine {
     }
 
     this.updateParticles(dt);
+    this.builtBarriers?.sync(this.barriers);
     this.syncCarVisuals(dt);
     this.updateCamera(dt);
 
@@ -1046,6 +1073,7 @@ export class SceneEngine {
 
     this.sound.dispose();
     this.builtTrack?.dispose();
+    this.builtBarriers?.dispose();
     this.carRig.dispose();
     for (const slot of this.ghostSlots) {
       slot.rig.dispose();

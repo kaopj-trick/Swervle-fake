@@ -65,6 +65,31 @@ export interface TrackProp {
   colorVariant: number;
 }
 
+export interface BarrierObject {
+  id: string;
+  sampleIndex: number;
+  side: -1 | 1;
+  homeX: number;
+  homeY: number;
+  homeZ: number;
+  homeYaw: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  angularVelY: number;
+  angularVelZ: number;
+  halfWidth: number;
+  halfHeight: number;
+  halfLength: number;
+  knocked: boolean;
+}
+
 export interface TrackData {
   seed: string;
   mode: MapMode;
@@ -74,6 +99,7 @@ export interface TrackData {
   checkpoints: CheckpointGate[]; // intermediate checkpoints (0..N-1)
   startGate: CheckpointGate;
   finishGate: CheckpointGate;
+  barriers: BarrierObject[];
   props: TrackProp[];
   bounds: {
     minX: number;

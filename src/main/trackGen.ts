@@ -1,3 +1,4 @@
+import { generateTrackBarriers } from './barriers';
 import { SeededRandom } from './prng';
 import type {
   BiomeType,
@@ -444,6 +445,8 @@ function buildCandidateTrack(seed: string, mode: MapMode, salt: number): TrackDa
     }
   }
 
+  const barriers = generateTrackBarriers(samples);
+
   const candidate: TrackData = {
     seed,
     mode,
@@ -453,6 +456,7 @@ function buildCandidateTrack(seed: string, mode: MapMode, salt: number): TrackDa
     checkpoints,
     startGate,
     finishGate,
+    barriers,
     props,
     bounds: { minX, maxX, minZ, maxZ, minY, maxY },
     validation: {
@@ -656,8 +660,8 @@ export function sampleTrackAt(
 
   let groundY = cy;
   let surface: SurfaceType = a.surface;
-  let wallPushX = 0;
-  let wallPushZ = 0;
+  const wallPushX = 0;
+  const wallPushZ = 0;
 
   if (!onTrack) {
     // Off-road surface behaves like dirt (or ice in alpine biome outside roadbed)
@@ -668,16 +672,7 @@ export function sampleTrackAt(
     groundY = cy - 0.35 * shoulderBlend + noiseH * shoulderBlend * 0.85;
   }
 
-  // Soft guardrail pushback on elevated/tight guardrail sections (prevents flying off cliffs uncontrollably)
   const hasGuardrail = a.hasGuardrail || b.hasGuardrail;
-  if (hasGuardrail && absLat > halfWidth - 0.65 && absLat < halfWidth + 3.0) {
-    const sign = Math.sign(lateralOffset) || 1;
-    const penetration = absLat - (halfWidth - 0.65);
-    if (penetration > 0) {
-      wallPushX = -rx * sign * penetration;
-      wallPushZ = -rz * sign * penetration;
-    }
-  }
 
   return {
     groundY,

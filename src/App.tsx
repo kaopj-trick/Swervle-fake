@@ -13,6 +13,7 @@ import { TouchControls } from './components/TouchControls';
 import { TrackPreviewModal } from './components/TrackPreviewModal';
 import {
   ensureAndLoadUserProfile,
+  fetchLeaderboardGhost,
   fetchLeaderboardOnce,
   fetchTrackLeaderboardGhosts,
   signInWithGoogle,
@@ -22,7 +23,12 @@ import {
   subscribeLeaderboard,
   updateUserProfile,
 } from './main/firebase';
-import type { LeaderboardEntry, UserProfile } from './main/leaderboard';
+import {
+  getGhostListSignature,
+  mergeGhostRecordings,
+  type LeaderboardEntry,
+  type UserProfile,
+} from './main/leaderboard';
 import { generateRandomSeed, getDailySeed } from './main/prng';
 import {
   SceneEngine,
@@ -254,32 +260,76 @@ export default function App() {
     void refreshLeaderboard();
   }, [authReady, user, refreshLeaderboard]);
 
+  const lastRemoteGhostsRef = useRef<{
+    seed: string;
+    ghosts: GhostRecording[];
+  }>({ seed: initialTrack.seed, ghosts: [] });
+  const lastEngineGhostSigRef = useRef<string>('');
+  const pinnedGhostRunIdRef = useRef<string | null>(pinnedGhostRunId);
+  pinnedGhostRunIdRef.current = pinnedGhostRunId;
+
+  const applyTrackGhosts = useCallback(
+    (
+      remoteGhosts: GhostRecording[],
+      seed: string,
+      pinnedId: string | null,
+      displayNameOverride?: string | null
+    ) => {
+      const localPb = getBestGhostForSeed(seed);
+      const activeName = displayNameOverride ?? profileRef.current?.displayName;
+      const localTagged: GhostRecording | null = localPb
+        ? {
+            ...localPb,
+            label: activeName ? `${activeName} (PB)` : 'YOU (PB)',
+          }
+        : null;
+
+      const combined = mergeGhostRecordings(remoteGhosts, localTagged, pinnedId);
+      const sig = `${seed}::${getGhostListSignature(combined)}`;
+      if (sig !== lastEngineGhostSigRef.current) {
+        lastEngineGhostSigRef.current = sig;
+        setTrackGhosts(combined);
+        engineRef.current?.setGhostRecordings(combined);
+      }
+      return combined;
+    },
+    []
+  );
+
   // Sync local PB ghost + top other players' leaderboard ghosts for the active track
   useEffect(() => {
     let cancelled = false;
+    if (lastRemoteGhostsRef.current.seed !== track.seed) {
+      lastRemoteGhostsRef.current = { seed: track.seed, ghosts: [] };
+    }
+
+    // Preserve already-fetched remote ghosts for the same seed so mid-race snapshot refreshes never wipe active opponents
+    applyTrackGhosts(
+      lastRemoteGhostsRef.current.ghosts,
+      track.seed,
+      pinnedGhostRunId,
+      profile?.displayName
+    );
+
     const localPb = getBestGhostForSeed(track.seed);
-    const localTagged: GhostRecording[] = localPb
-      ? [
-          {
-            ...localPb,
-            label: profile?.displayName ? `${profile.displayName} (PB)` : 'YOU (PB)',
-          },
-        ]
-      : [];
-
-    setTrackGhosts(localTagged);
-    engineRef.current?.setGhostRecordings(localTagged);
-
     void fetchTrackLeaderboardGhosts(
       leaderboardEntries,
       track.seed,
       user?.uid ?? null,
-      { pinnedRunId: pinnedGhostRunId, maxGhosts: 4 }
+      {
+        pinnedRunId: pinnedGhostRunId,
+        maxGhosts: 4,
+        includeOwnFallback: !localPb,
+      }
     ).then((remoteGhosts) => {
-      if (cancelled) return;
-      const combined = [...remoteGhosts, ...localTagged];
-      setTrackGhosts(combined);
-      engineRef.current?.setGhostRecordings(combined);
+      if (cancelled || trackRef.current.seed !== track.seed) return;
+      lastRemoteGhostsRef.current = { seed: track.seed, ghosts: remoteGhosts };
+      applyTrackGhosts(
+        remoteGhosts,
+        track.seed,
+        pinnedGhostRunId,
+        profile?.displayName
+      );
     });
 
     return () => {
@@ -292,6 +342,7 @@ export default function App() {
     pinnedGhostRunId,
     records,
     profile?.displayName,
+    applyTrackGhosts,
   ]);
 
   // Sync document.body.dataset.state
@@ -418,10 +469,31 @@ export default function App() {
   const switchTrack = useCallback((nextTrack: TrackData) => {
     setTrack(nextTrack);
     setPinnedGhostRunId(null);
+    pinnedGhostRunIdRef.current = null;
+    lastRemoteGhostsRef.current = { seed: nextTrack.seed, ghosts: [] };
+    lastEngineGhostSigRef.current = '';
     const best = getPersonalBestForSeed(nextTrack.seed)?.timeMs ?? null;
     setPersonalBestMs(best);
     const ghost = getBestGhostForSeed(nextTrack.seed);
-    engineRef.current?.loadTrack(nextTrack, ghost ? [ghost] : []);
+    const initialList = ghost ? [ghost] : [];
+    setTrackGhosts(initialList);
+    engineRef.current?.loadTrack(nextTrack, initialList);
+  }, []);
+
+  const ensureEngineGhostsSynced = useCallback(() => {
+    const seed = trackRef.current.seed;
+    const pb = getBestGhostForSeed(seed);
+    const desired =
+      trackGhostsRef.current.length > 0
+        ? trackGhostsRef.current
+        : pb
+          ? [pb]
+          : [];
+    const sig = `${seed}::${getGhostListSignature(desired)}`;
+    if (sig !== lastEngineGhostSigRef.current) {
+      lastEngineGhostSigRef.current = sig;
+      engineRef.current?.setGhostRecordings(desired);
+    }
   }, []);
 
   const startRace = useCallback(() => {
@@ -433,17 +505,12 @@ export default function App() {
     setShowPostRaceLeaderboard(false);
     setCheckpointBanner(null);
     engineRef.current?.unlockAudio();
-    if (trackGhostsRef.current.length > 0) {
-      engineRef.current?.setGhostRecordings(trackGhostsRef.current);
-    } else {
-      const pb = getBestGhostForSeed(trackRef.current.seed);
-      engineRef.current?.setGhostRecordings(pb ? [pb] : []);
-    }
+    ensureEngineGhostsSynced();
     engineRef.current?.resetRun();
     engineRef.current?.setGameMode('playing');
     setGameState('playing');
     document.body.dataset.state = 'playing';
-  }, []);
+  }, [ensureEngineGhostsSynced]);
 
   const restartRace = useCallback(() => {
     if (document.activeElement instanceof HTMLElement) {
@@ -453,17 +520,12 @@ export default function App() {
     setShowPostRaceLeaderboard(false);
     setCheckpointBanner(null);
     engineRef.current?.unlockAudio();
-    if (trackGhostsRef.current.length > 0) {
-      engineRef.current?.setGhostRecordings(trackGhostsRef.current);
-    } else {
-      const pb = getBestGhostForSeed(trackRef.current.seed);
-      engineRef.current?.setGhostRecordings(pb ? [pb] : []);
-    }
+    ensureEngineGhostsSynced();
     engineRef.current?.resetRun();
     engineRef.current?.setGameMode('playing');
     setGameState('playing');
     document.body.dataset.state = 'playing';
-  }, []);
+  }, [ensureEngineGhostsSynced]);
 
   const recoverCheckpoint = useCallback(() => {
     engineRef.current?.recoverCheckpoint();
@@ -657,20 +719,96 @@ export default function App() {
   };
 
   const handleRaceLeaderboardGhost = (entry: LeaderboardEntry) => {
-    if (entry.seed !== trackRef.current.seed) {
-      const nextTrack = generateTrack(entry.seed, 'seeded');
+    const targetSeed = entry.seed;
+    if (targetSeed !== trackRef.current.seed) {
+      const nextTrack = generateTrack(targetSeed, 'seeded');
+      trackRef.current = nextTrack;
       setTrack(nextTrack);
+      lastRemoteGhostsRef.current = { seed: nextTrack.seed, ghosts: [] };
+      lastEngineGhostSigRef.current = '';
       const best = getPersonalBestForSeed(nextTrack.seed)?.timeMs ?? null;
       setPersonalBestMs(best);
       const pb = getBestGhostForSeed(nextTrack.seed);
       engineRef.current?.loadTrack(nextTrack, pb ? [pb] : []);
     }
+
     setPinnedGhostRunId(entry.id);
+    pinnedGhostRunIdRef.current = entry.id;
+
     if (!showGhostRef.current) {
       setShowGhost(true);
+      showGhostRef.current = true;
       engineRef.current?.setShowGhost(true);
     }
+
+    const existingRemote =
+      lastRemoteGhostsRef.current.seed === targetSeed
+        ? lastRemoteGhostsRef.current.ghosts
+        : [];
+    const immediateList = applyTrackGhosts(existingRemote, targetSeed, entry.id);
+    trackGhostsRef.current = immediateList;
+
     startRace();
+
+    void fetchLeaderboardGhost(entry.id)
+      .then((fetched) => {
+        if (!fetched || trackRef.current.seed !== targetSeed) return;
+        const tagged: GhostRecording = {
+          ...fetched,
+          id: entry.id,
+          label: entry.playerName,
+          carColor: entry.carColor,
+          timeMs: entry.timeMs,
+        };
+        const currentRemote =
+          lastRemoteGhostsRef.current.seed === targetSeed
+            ? lastRemoteGhostsRef.current.ghosts
+            : [];
+        const updatedRemote = [
+          tagged,
+          ...currentRemote.filter((g) => g.id !== entry.id),
+        ];
+        lastRemoteGhostsRef.current = { seed: targetSeed, ghosts: updatedRemote };
+        const combined = applyTrackGhosts(
+          updatedRemote,
+          targetSeed,
+          pinnedGhostRunIdRef.current
+        );
+        trackGhostsRef.current = combined;
+      })
+      .catch(() => {
+        // Non-fatal; track ghost sync effect will retry if available
+      });
+  };
+
+  const handleRaceTrackGhosts = () => {
+    setPinnedGhostRunId(null);
+    pinnedGhostRunIdRef.current = null;
+    if (!showGhostRef.current) {
+      setShowGhost(true);
+      showGhostRef.current = true;
+      engineRef.current?.setShowGhost(true);
+    }
+    const seed = trackRef.current.seed;
+    const currentRemote =
+      lastRemoteGhostsRef.current.seed === seed
+        ? lastRemoteGhostsRef.current.ghosts
+        : [];
+    const immediateList = applyTrackGhosts(currentRemote, seed, null);
+    trackGhostsRef.current = immediateList;
+    startRace();
+
+    void fetchTrackLeaderboardGhosts(
+      leaderboardEntries,
+      seed,
+      userRef.current?.uid ?? null,
+      { pinnedRunId: null, maxGhosts: 4, includeOwnFallback: true }
+    ).then((remoteGhosts) => {
+      if (trackRef.current.seed !== seed) return;
+      lastRemoteGhostsRef.current = { seed, ghosts: remoteGhosts };
+      const combined = applyTrackGhosts(remoteGhosts, seed, null);
+      trackGhostsRef.current = combined;
+    });
   };
 
   const handleSettingsChange = (next: GameSettings) => {
@@ -769,6 +907,7 @@ export default function App() {
             startRace();
           }}
           onRaceGhost={handleRaceLeaderboardGhost}
+          onRaceTrackGhosts={handleRaceTrackGhosts}
           onClose={() => setSubModal(null)}
         />
       )}
@@ -919,6 +1058,7 @@ export default function App() {
             startRace();
           }}
           onRaceGhost={handleRaceLeaderboardGhost}
+          onRaceTrackGhosts={handleRaceTrackGhosts}
           onClose={() => setShowPostRaceLeaderboard(false)}
         />
       )}
