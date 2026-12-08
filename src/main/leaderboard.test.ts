@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeEffectivePersonalBestMs,
   filterAndSortLeaderboard,
   formatFirebaseAuthError,
   getGhostListSignature,
   groupLeaderboardByPlayer,
+  isLocalPbGhostValid,
   mergeGhostRecordings,
   prepareGhostFramesForFirestore,
   sanitizeDisplayName,
@@ -16,7 +18,8 @@ import {
   validateUserProfilePayload,
   type LeaderboardEntry,
 } from './leaderboard';
-import type { GhostFrame, GhostRecording } from './types';
+import { removeMatchingRaceRecords } from './storage';
+import type { GhostFrame, GhostRecording, RaceRecord } from './types';
 
 const SAMPLE_ENTRIES: LeaderboardEntry[] = [
   {
@@ -348,4 +351,145 @@ test('mergeGhostRecordings deduplicates, prioritizes pinned ghost, and builds st
   const sig1 = getGhostListSignature(merged);
   const sig2 = getGhostListSignature([g2, g1, local]);
   assert.equal(sig1, sig2);
+});
+
+test('computeEffectivePersonalBestMs updates PB when cloud or local runs are deleted', () => {
+  const localRecords: RaceRecord[] = [
+    {
+      id: 'loc_1',
+      seed: 'DAILY-2026-12-02',
+      mode: 'daily',
+      biome: 'canyon',
+      timeMs: 15100,
+      dateIso: '2026-12-02T00:00:00.000Z',
+      usedFrenzy: true,
+      maxBackwardSpeed: 90,
+      maxSpeed: 98,
+      remoteRunId: 'run_3',
+      syncStatus: 'posted',
+    },
+    {
+      id: 'loc_2',
+      seed: 'DAILY-2026-12-02',
+      mode: 'daily',
+      biome: 'canyon',
+      timeMs: 18420,
+      dateIso: '2026-12-02T00:00:00.000Z',
+      usedFrenzy: false,
+      maxBackwardSpeed: 0,
+      maxSpeed: 84,
+      remoteRunId: 'run_1',
+      syncStatus: 'posted',
+    },
+  ];
+
+  // Before deletion: Alice's PB on DAILY-2026-12-02 is 15100
+  assert.equal(
+    computeEffectivePersonalBestMs({
+      seed: 'DAILY-2026-12-02',
+      userUid: 'uid_alice',
+      leaderboardEntries: SAMPLE_ENTRIES,
+      leaderboardSynced: true,
+      localRecords,
+    }),
+    15100
+  );
+
+  // Delete Alice's fastest cloud run (run_3) even if localRecords still had it cached:
+  const afterBestDeleted = SAMPLE_ENTRIES.filter((e) => e.id !== 'run_3');
+  assert.equal(
+    computeEffectivePersonalBestMs({
+      seed: 'DAILY-2026-12-02',
+      userUid: 'uid_alice',
+      leaderboardEntries: afterBestDeleted,
+      leaderboardSynced: true,
+      localRecords,
+    }),
+    18420
+  );
+
+  // Delete all of Alice's runs on that track -> PB becomes null
+  const afterAllDeleted = afterBestDeleted.filter((e) => e.id !== 'run_1');
+  assert.equal(
+    computeEffectivePersonalBestMs({
+      seed: 'DAILY-2026-12-02',
+      userUid: 'uid_alice',
+      leaderboardEntries: afterAllDeleted,
+      leaderboardSynced: true,
+      localRecords,
+    }),
+    null
+  );
+
+  // Guest mode (signed out) updates PB when local record is removed
+  assert.equal(
+    computeEffectivePersonalBestMs({
+      seed: 'DAILY-2026-12-02',
+      userUid: null,
+      leaderboardEntries: [],
+      leaderboardSynced: false,
+      localRecords,
+    }),
+    15100
+  );
+  const cleanedLocal = removeMatchingRaceRecords(localRecords, [
+    { runId: 'run_3', seed: 'DAILY-2026-12-02', timeMs: 15100 },
+  ]);
+  assert.equal(cleanedLocal.length, 1);
+  assert.equal(
+    computeEffectivePersonalBestMs({
+      seed: 'DAILY-2026-12-02',
+      userUid: null,
+      leaderboardEntries: [],
+      leaderboardSynced: false,
+      localRecords: cleanedLocal,
+    }),
+    18420
+  );
+});
+
+test('isLocalPbGhostValid invalidates deleted PB ghosts when synced to cloud', () => {
+  const ghost: GhostRecording = {
+    seed: 'DAILY-2026-12-02',
+    timeMs: 15100,
+    carColor: '#10B981',
+    createdAt: '2026-12-02T00:00:00.000Z',
+    frames: [
+      {
+        t: 0,
+        x: 0,
+        y: 0,
+        z: 0,
+        yaw: 0,
+        pitch: 0,
+        roll: 0,
+        steerAngle: 0,
+        frenzyMode: false,
+      },
+    ],
+  };
+
+  assert.equal(
+    isLocalPbGhostValid({
+      seed: 'DAILY-2026-12-02',
+      localPbGhost: ghost,
+      isImportedGhost: false,
+      userUid: 'uid_alice',
+      leaderboardEntries: SAMPLE_ENTRIES,
+      leaderboardSynced: true,
+    }),
+    true
+  );
+
+  assert.equal(
+    isLocalPbGhostValid({
+      seed: 'DAILY-2026-12-02',
+      localPbGhost: ghost,
+      isImportedGhost: false,
+      userUid: 'uid_alice',
+      leaderboardEntries: SAMPLE_ENTRIES.filter((e) => e.id !== 'run_3'),
+      leaderboardSynced: true,
+    }),
+    false
+  );
 });

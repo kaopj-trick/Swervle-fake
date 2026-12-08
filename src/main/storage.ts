@@ -78,6 +78,19 @@ export function loadRaceRecords(): RaceRecord[] {
   return Array.isArray(list) ? list : [];
 }
 
+function persistRaceRecords(updated: RaceRecord[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(STORAGE_KEYS.RECORDS, JSON.stringify(updated));
+  } catch {
+    // If quota tight, strip oldest ghosts
+    const compact = updated.map((r, idx) =>
+      idx > 6 ? { ...r, ghost: undefined } : r
+    );
+    window.localStorage.setItem(STORAGE_KEYS.RECORDS, JSON.stringify(compact));
+  }
+}
+
 export function saveRaceRecord(record: RaceRecord): RaceRecord[] {
   const existing = loadRaceRecords();
   // Keep full ghost only for personal best per seed (and up to 40 total history entries)
@@ -100,17 +113,77 @@ export function saveRaceRecord(record: RaceRecord): RaceRecord[] {
     : { ...record, ghost: undefined };
 
   const updated = [storedRecord, ...trimmedExisting].slice(0, 40);
-  if (typeof window !== 'undefined') {
-    try {
-      window.localStorage.setItem(STORAGE_KEYS.RECORDS, JSON.stringify(updated));
-    } catch {
-      // If quota tight, strip oldest ghosts
-      const compact = updated.map((r, idx) =>
-        idx > 6 ? { ...r, ghost: undefined } : r
-      );
-      window.localStorage.setItem(STORAGE_KEYS.RECORDS, JSON.stringify(compact));
+  persistRaceRecords(updated);
+  return updated;
+}
+
+export function markRaceRecordSyncStatus(
+  localId: string,
+  syncStatus: 'local' | 'posted' | 'failed',
+  remoteRunId?: string
+): RaceRecord[] {
+  const existing = loadRaceRecords();
+  const updated = existing.map((r) =>
+    r.id === localId
+      ? {
+          ...r,
+          syncStatus,
+          ...(remoteRunId ? { remoteRunId } : {}),
+        }
+      : r
+  );
+  persistRaceRecords(updated);
+  return updated;
+}
+
+export function deleteRaceRecordById(recordId: string): RaceRecord[] {
+  const existing = loadRaceRecords();
+  const updated = existing.filter((r) => r.id !== recordId);
+  persistRaceRecords(updated);
+  return updated;
+}
+
+export function removeMatchingRaceRecords(
+  records: RaceRecord[],
+  targets: Array<{ runId?: string; seed?: string; timeMs?: number }>
+): RaceRecord[] {
+  if (targets.length === 0) return records;
+  const runIdSet = new Set(
+    targets.map((t) => t.runId).filter((id): id is string => Boolean(id))
+  );
+
+  // Track one-to-one matches by seed+timeMs when remoteRunId wasn't saved
+  const remainingUnmatched = targets.filter(
+    (t) =>
+      (!t.runId || !records.some((r) => r.remoteRunId === t.runId)) &&
+      t.seed !== undefined &&
+      t.timeMs !== undefined
+  );
+
+  return records.filter((r) => {
+    if (r.remoteRunId && runIdSet.has(r.remoteRunId)) {
+      return false;
     }
-  }
+    const idx = remainingUnmatched.findIndex(
+      (t) =>
+        t.seed === r.seed &&
+        t.timeMs !== undefined &&
+        Math.abs(Math.round(r.timeMs) - Math.round(t.timeMs)) <= 2
+    );
+    if (idx !== -1) {
+      remainingUnmatched.splice(idx, 1);
+      return false;
+    }
+    return true;
+  });
+}
+
+export function deleteMatchingLocalRaceRecords(
+  targets: Array<{ runId?: string; seed?: string; timeMs?: number }>
+): RaceRecord[] {
+  const existing = loadRaceRecords();
+  const updated = removeMatchingRaceRecords(existing, targets);
+  persistRaceRecords(updated);
   return updated;
 }
 

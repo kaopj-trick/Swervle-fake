@@ -7,6 +7,7 @@ interface PastRacesModalProps {
   records: RaceRecord[];
   onPlaySeed: (seed: string) => void;
   onImportGhost: (ghost: GhostRecording) => void;
+  onDeleteRecord?: (recordId: string) => void;
   onClearHistory: () => void;
   onClose: () => void;
 }
@@ -15,6 +16,7 @@ export function PastRacesModal({
   records,
   onPlaySeed,
   onImportGhost,
+  onDeleteRecord,
   onClearHistory,
   onClose,
 }: PastRacesModalProps) {
@@ -93,14 +95,27 @@ export function PastRacesModal({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => onPlaySeed(r.seed)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition-colors whitespace-nowrap"
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
-                  <span>Race Seed</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onPlaySeed(r.seed)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition-colors whitespace-nowrap"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+                    <span>Race Seed</span>
+                  </button>
+                  {onDeleteRecord && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteRecord(r.id)}
+                      aria-label={`Delete run ${r.seed} ${formatRaceTime(r.timeMs)}`}
+                      title="Delete run"
+                      className="p-1.5 rounded-md border border-slate-700 text-slate-400 hover:text-rose-300 hover:border-rose-500/60 hover:bg-rose-500/10 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
               </div>
             ))
           )}

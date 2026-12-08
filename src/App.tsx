@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { AccountModal } from './components/AccountModal';
 import { AdminModal } from './components/AdminModal';
@@ -40,7 +40,10 @@ import {
   updateUserProfile,
 } from './main/firebase';
 import {
+  computeEffectivePersonalBestMs,
+  filterAndSortLeaderboard,
   getGhostListSignature,
+  isLocalPbGhostValid,
   mergeGhostRecordings,
   type LeaderboardEntry,
   type UserProfile,
@@ -53,11 +56,14 @@ import {
 } from './main/SceneEngine';
 import {
   clearRaceRecords,
+  deleteMatchingLocalRaceRecords,
+  deleteRaceRecordById,
   getPersonalBestForSeed,
   loadGarageConfig,
   loadImportedGhosts,
   loadRaceRecords,
   loadSettings,
+  markRaceRecordSyncStatus,
   saveGarageConfig,
   saveImportedGhost,
   saveRaceRecord,
@@ -100,13 +106,20 @@ function getInitialTrack(): { track: TrackData; autostart: boolean } {
   return { track: generateTrack(getDailySeed(), 'daily'), autostart };
 }
 
-function getBestGhostForSeed(seed: string): GhostRecording | null {
+function getBestGhostCandidate(seed: string): {
+  ghost: GhostRecording | null;
+  isImported: boolean;
+} {
   const imported = loadImportedGhosts()[seed];
-  const pb = getPersonalBestForSeed(seed)?.ghost;
+  const pb = getPersonalBestForSeed(seed)?.ghost ?? null;
   if (imported && pb) {
-    return imported.timeMs < pb.timeMs ? imported : pb;
+    return imported.timeMs < pb.timeMs
+      ? { ghost: imported, isImported: true }
+      : { ghost: pb, isImported: false };
   }
-  return pb ?? imported ?? null;
+  if (pb) return { ghost: pb, isImported: false };
+  if (imported) return { ghost: imported, isImported: true };
+  return { ghost: null, isImported: false };
 }
 
 export default function App() {
@@ -124,9 +137,6 @@ export default function App() {
   );
   const [showGhost, setShowGhost] = useState<boolean>(
     () => loadSettings().showGhost
-  );
-  const [personalBestMs, setPersonalBestMs] = useState<number | null>(
-    () => getPersonalBestForSeed(initialTrack.seed)?.timeMs ?? null
   );
   const [raceResult, setRaceResult] = useState<RaceFinishPayload | null>(null);
   const [previousBestOnFinish, setPreviousBestOnFinish] = useState<number | null>(
@@ -146,8 +156,14 @@ export default function App() {
   const [leaderboardEntries, setLeaderboardEntries] = useState<LeaderboardEntry[]>(
     []
   );
+  const [leaderboardSynced, setLeaderboardSynced] = useState(false);
   const [leaderboardLoading, setLeaderboardLoading] = useState(false);
   const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
+  const [pendingSubmission, setPendingSubmission] = useState<{
+    seed: string;
+    timeMs: number;
+    runId?: string;
+  } | null>(null);
   const [submissionStatus, setSubmissionStatus] = useState<
     'idle' | 'submitting' | 'submitted' | 'error'
   >('idle');
@@ -190,6 +206,13 @@ export default function App() {
   const profileRef = useRef<UserProfile | null>(profile);
   const playerStatsRef = useRef<PlayerStatsRecord[]>(playerStats);
   const leaderboardEntriesRef = useRef<LeaderboardEntry[]>(leaderboardEntries);
+  const leaderboardSyncedRef = useRef<boolean>(leaderboardSynced);
+  const pendingSubmissionRef = useRef<{
+    seed: string;
+    timeMs: number;
+    runId?: string;
+  } | null>(pendingSubmission);
+  const recordsRef = useRef<RaceRecord[]>(records);
   const garageRef = useRef<GarageConfig>(garage);
   const bannerTimerRef = useRef<number>(0);
 
@@ -203,7 +226,36 @@ export default function App() {
   profileRef.current = profile;
   playerStatsRef.current = playerStats;
   leaderboardEntriesRef.current = leaderboardEntries;
+  leaderboardSyncedRef.current = leaderboardSynced;
+  pendingSubmissionRef.current = pendingSubmission;
+  recordsRef.current = records;
   garageRef.current = garage;
+
+  const isAdmin = isAdminUser(user, hasAdminDoc);
+  const myPlayerStats = user
+    ? playerStats.find((s) => s.uid === user.uid) ?? null
+    : null;
+  const personalBestMs = useMemo(
+    () =>
+      computeEffectivePersonalBestMs({
+        seed: track.seed,
+        userUid: user?.uid ?? null,
+        leaderboardEntries,
+        leaderboardSynced,
+        localRecords: records,
+        isBanned: Boolean(myPlayerStats?.isBanned),
+        pendingRun: pendingSubmission,
+      }),
+    [
+      track.seed,
+      user?.uid,
+      leaderboardEntries,
+      leaderboardSynced,
+      records,
+      myPlayerStats?.isBanned,
+      pendingSubmission,
+    ]
+  );
 
   // Detect coarse pointer / touch capability
   useEffect(() => {
@@ -247,6 +299,7 @@ export default function App() {
         setProfile(null);
         setHasAdminDoc(false);
         setShowAdminModal(false);
+        setPendingSubmission(null);
       }
     });
     return () => {
@@ -264,6 +317,7 @@ export default function App() {
         fetchPlayerStatsOnce().catch(() => [] as PlayerStatsRecord[]),
       ]);
       setLeaderboardEntries(list);
+      setLeaderboardSynced(true);
       if (stats.length > 0) {
         setPlayerStats(stats);
       }
@@ -286,8 +340,13 @@ export default function App() {
     const unsubRuns = subscribeLeaderboard(
       (entries) => {
         setLeaderboardEntries(entries);
+        setLeaderboardSynced(true);
         setLeaderboardLoading(false);
         setLeaderboardError(null);
+        const pendingRunId = pendingSubmissionRef.current?.runId;
+        if (pendingRunId && entries.some((e) => e.id === pendingRunId)) {
+          setPendingSubmission(null);
+        }
       },
       (err) => {
         setLeaderboardLoading(false);
@@ -319,19 +378,41 @@ export default function App() {
   const lastRemoteGhostsRef = useRef<{
     seed: string;
     ghosts: GhostRecording[];
-  }>({ seed: initialTrack.seed, ghosts: [] });
+    ownCloudPb: GhostRecording | null;
+  }>({ seed: initialTrack.seed, ghosts: [], ownCloudPb: null });
   const lastEngineGhostSigRef = useRef<string>('');
   const pinnedGhostRunIdRef = useRef<string | null>(pinnedGhostRunId);
   pinnedGhostRunIdRef.current = pinnedGhostRunId;
+
+  const resolveValidLocalPbGhost = useCallback((seed: string): GhostRecording | null => {
+    const candidate = getBestGhostCandidate(seed);
+    if (!candidate.ghost) return null;
+    const activeUser = userRef.current;
+    const activeStats = activeUser
+      ? playerStatsRef.current.find((s) => s.uid === activeUser.uid) ?? null
+      : null;
+    const valid = isLocalPbGhostValid({
+      seed,
+      localPbGhost: candidate.ghost,
+      isImportedGhost: candidate.isImported,
+      userUid: activeUser?.uid ?? null,
+      leaderboardEntries: leaderboardEntriesRef.current,
+      leaderboardSynced: leaderboardSyncedRef.current,
+      isBanned: Boolean(activeStats?.isBanned),
+      pendingRun: pendingSubmissionRef.current,
+    });
+    return valid ? candidate.ghost : null;
+  }, []);
 
   const applyTrackGhosts = useCallback(
     (
       remoteGhosts: GhostRecording[],
       seed: string,
       pinnedId: string | null,
-      displayNameOverride?: string | null
+      displayNameOverride?: string | null,
+      ownCloudPbOverride?: GhostRecording | null
     ) => {
-      const localPb = getBestGhostForSeed(seed);
+      const localPb = resolveValidLocalPbGhost(seed) ?? ownCloudPbOverride ?? null;
       const activeName = displayNameOverride ?? profileRef.current?.displayName;
       const localTagged: GhostRecording | null = localPb
         ? {
@@ -349,42 +430,78 @@ export default function App() {
       }
       return combined;
     },
-    []
+    [resolveValidLocalPbGhost]
   );
 
   // Sync local PB ghost + top other players' leaderboard ghosts for the active track
   useEffect(() => {
     let cancelled = false;
     if (lastRemoteGhostsRef.current.seed !== track.seed) {
-      lastRemoteGhostsRef.current = { seed: track.seed, ghosts: [] };
+      lastRemoteGhostsRef.current = {
+        seed: track.seed,
+        ghosts: [],
+        ownCloudPb: null,
+      };
     }
+
+    const validLocalPb = resolveValidLocalPbGhost(track.seed);
+    const ownCloudPbEntry =
+      !validLocalPb && user && leaderboardSynced && !myPlayerStats?.isBanned
+        ? filterAndSortLeaderboard(leaderboardEntries, {
+            seedFilter: track.seed,
+            playerUidFilter: user.uid,
+          }).find((e) => e.hasGhost === true) ?? null
+        : null;
 
     // Preserve already-fetched remote ghosts for the same seed so mid-race snapshot refreshes never wipe active opponents
     applyTrackGhosts(
       lastRemoteGhostsRef.current.ghosts,
       track.seed,
       pinnedGhostRunId,
-      profile?.displayName
+      profile?.displayName,
+      validLocalPb ? null : lastRemoteGhostsRef.current.ownCloudPb
     );
 
-    const localPb = getBestGhostForSeed(track.seed);
-    void fetchTrackLeaderboardGhosts(
-      leaderboardEntries,
-      track.seed,
-      user?.uid ?? null,
-      {
-        pinnedRunId: pinnedGhostRunId,
-        maxGhosts: 4,
-        includeOwnFallback: !localPb,
-      }
-    ).then((remoteGhosts) => {
+    const ownCloudPbPromise = ownCloudPbEntry
+      ? fetchLeaderboardGhost(ownCloudPbEntry.id)
+          .then((g) =>
+            g
+              ? {
+                  ...g,
+                  id: ownCloudPbEntry.id,
+                  carColor: ownCloudPbEntry.carColor,
+                  timeMs: ownCloudPbEntry.timeMs,
+                }
+              : null
+          )
+          .catch(() => null)
+      : Promise.resolve<GhostRecording | null>(null);
+
+    void Promise.all([
+      fetchTrackLeaderboardGhosts(
+        leaderboardEntries,
+        track.seed,
+        user?.uid ?? null,
+        {
+          pinnedRunId: pinnedGhostRunId,
+          maxGhosts: 4,
+          includeOwnFallback: !validLocalPb && !ownCloudPbEntry,
+        }
+      ),
+      ownCloudPbPromise,
+    ]).then(([remoteGhosts, ownCloudPb]) => {
       if (cancelled || trackRef.current.seed !== track.seed) return;
-      lastRemoteGhostsRef.current = { seed: track.seed, ghosts: remoteGhosts };
+      lastRemoteGhostsRef.current = {
+        seed: track.seed,
+        ghosts: remoteGhosts,
+        ownCloudPb,
+      };
       applyTrackGhosts(
         remoteGhosts,
         track.seed,
         pinnedGhostRunId,
-        profile?.displayName
+        profile?.displayName,
+        ownCloudPb
       );
     });
 
@@ -394,10 +511,14 @@ export default function App() {
   }, [
     track.seed,
     leaderboardEntries,
-    user?.uid,
+    leaderboardSynced,
+    user,
+    myPlayerStats?.isBanned,
+    pendingSubmission,
     pinnedGhostRunId,
     records,
     profile?.displayName,
+    resolveValidLocalPbGhost,
     applyTrackGhosts,
   ]);
 
@@ -411,7 +532,8 @@ export default function App() {
       activeUser: User,
       activeProfile: UserProfile | null,
       activeTrack: TrackData,
-      payload: RaceFinishPayload
+      payload: RaceFinishPayload,
+      localRecordId?: string
     ) => {
       setSubmissionStatus('submitting');
       setSubmissionError(null);
@@ -421,6 +543,9 @@ export default function App() {
         (s) => s.uid === activeUser.uid
       );
       if (currentStats?.isBanned) {
+        if (localRecordId) {
+          setRecords(markRaceRecordSyncStatus(localRecordId, 'failed'));
+        }
         setSubmissionStatus('error');
         setSubmissionError(
           currentStats.banReason
@@ -432,9 +557,10 @@ export default function App() {
 
       const priorEntriesSnapshot = leaderboardEntriesRef.current;
       const priorStatsSnapshot = playerStatsRef.current;
+      setPendingSubmission({ seed: activeTrack.seed, timeMs: payload.timeMs });
 
       try {
-        await submitRaceTime({
+        const runId = await submitRaceTime({
           user: activeUser,
           profile: activeProfile,
           seed: activeTrack.seed,
@@ -447,6 +573,18 @@ export default function App() {
           carColor: garageRef.current.bodyColor,
           ghostFrames: payload.ghost.frames,
         });
+        if (localRecordId) {
+          setRecords(markRaceRecordSyncStatus(localRecordId, 'posted', runId));
+        }
+        if (leaderboardEntriesRef.current.some((e) => e.id === runId)) {
+          setPendingSubmission(null);
+        } else {
+          setPendingSubmission({
+            seed: activeTrack.seed,
+            timeMs: payload.timeMs,
+            runId,
+          });
+        }
         const eloResult = await updateOwnEloAfterRace({
           user: activeUser,
           profile: activeProfile,
@@ -459,6 +597,10 @@ export default function App() {
         setLastEloUpdate(eloResult);
         setSubmissionStatus('submitted');
       } catch (err) {
+        setPendingSubmission(null);
+        if (localRecordId) {
+          setRecords(markRaceRecordSyncStatus(localRecordId, 'failed'));
+        }
         setSubmissionStatus('error');
         setSubmissionError(
           err instanceof Error ? err.message : 'Leaderboard upload failed.'
@@ -471,11 +613,24 @@ export default function App() {
   const handleRaceFinish = useCallback(
     (payload: RaceFinishPayload) => {
       const activeTrack = trackRef.current;
-      const prevBest = getPersonalBestForSeed(activeTrack.seed)?.timeMs ?? null;
+      const activeUser = userRef.current;
+      const activeStats = activeUser
+        ? playerStatsRef.current.find((s) => s.uid === activeUser.uid) ?? null
+        : null;
+      const prevBest = computeEffectivePersonalBestMs({
+        seed: activeTrack.seed,
+        userUid: activeUser?.uid ?? null,
+        leaderboardEntries: leaderboardEntriesRef.current,
+        leaderboardSynced: leaderboardSyncedRef.current,
+        localRecords: recordsRef.current,
+        isBanned: Boolean(activeStats?.isBanned),
+        pendingRun: pendingSubmissionRef.current,
+      });
       setPreviousBestOnFinish(prevBest);
 
+      const localRecordId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const updated = saveRaceRecord({
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        id: localRecordId,
         seed: activeTrack.seed,
         mode: activeTrack.mode,
         biome: activeTrack.biome,
@@ -485,10 +640,9 @@ export default function App() {
         maxSpeed: payload.maxSpeed,
         maxBackwardSpeed: payload.maxBackwardSpeed,
         ghost: payload.ghost,
+        syncStatus: activeUser ? 'local' : undefined,
       });
       setRecords(updated);
-      const nextBest = getPersonalBestForSeed(activeTrack.seed)?.timeMs ?? null;
-      setPersonalBestMs(nextBest);
 
       setRaceResult(payload);
       setShowPostRaceLeaderboard(false);
@@ -499,12 +653,13 @@ export default function App() {
       document.body.dataset.state = 'gameover';
       engineRef.current?.setGameMode('gameover');
 
-      if (userRef.current) {
+      if (activeUser) {
         void submitFinishToLeaderboard(
-          userRef.current,
+          activeUser,
           profileRef.current,
           activeTrack,
-          payload
+          payload,
+          localRecordId
         );
       }
     },
@@ -524,7 +679,7 @@ export default function App() {
     const container = canvasMountRef.current;
     if (!container) return;
 
-    const initialGhost = getBestGhostForSeed(initialTrack.seed);
+    const initialGhost = getBestGhostCandidate(initialTrack.seed).ghost;
     const engine = new SceneEngine(
       container,
       initialTrack,
@@ -551,23 +706,28 @@ export default function App() {
   const trackGhostsRef = useRef<GhostRecording[]>([]);
   trackGhostsRef.current = trackGhosts;
 
-  const switchTrack = useCallback((nextTrack: TrackData) => {
-    setTrack(nextTrack);
-    setPinnedGhostRunId(null);
-    pinnedGhostRunIdRef.current = null;
-    lastRemoteGhostsRef.current = { seed: nextTrack.seed, ghosts: [] };
-    lastEngineGhostSigRef.current = '';
-    const best = getPersonalBestForSeed(nextTrack.seed)?.timeMs ?? null;
-    setPersonalBestMs(best);
-    const ghost = getBestGhostForSeed(nextTrack.seed);
-    const initialList = ghost ? [ghost] : [];
-    setTrackGhosts(initialList);
-    engineRef.current?.loadTrack(nextTrack, initialList);
-  }, []);
+  const switchTrack = useCallback(
+    (nextTrack: TrackData) => {
+      setTrack(nextTrack);
+      setPinnedGhostRunId(null);
+      pinnedGhostRunIdRef.current = null;
+      lastRemoteGhostsRef.current = {
+        seed: nextTrack.seed,
+        ghosts: [],
+        ownCloudPb: null,
+      };
+      lastEngineGhostSigRef.current = '';
+      const ghost = resolveValidLocalPbGhost(nextTrack.seed);
+      const initialList = ghost ? [ghost] : [];
+      setTrackGhosts(initialList);
+      engineRef.current?.loadTrack(nextTrack, initialList);
+    },
+    [resolveValidLocalPbGhost]
+  );
 
   const ensureEngineGhostsSynced = useCallback(() => {
     const seed = trackRef.current.seed;
-    const pb = getBestGhostForSeed(seed);
+    const pb = resolveValidLocalPbGhost(seed);
     const desired =
       trackGhostsRef.current.length > 0
         ? trackGhostsRef.current
@@ -579,7 +739,7 @@ export default function App() {
       lastEngineGhostSigRef.current = sig;
       engineRef.current?.setGhostRecordings(desired);
     }
-  }, []);
+  }, [resolveValidLocalPbGhost]);
 
   const startRace = useCallback(() => {
     if (document.activeElement instanceof HTMLElement) {
@@ -800,6 +960,7 @@ export default function App() {
     setProfile(null);
     setHasAdminDoc(false);
     setShowAdminModal(false);
+    setPendingSubmission(null);
   };
 
   const handleUpdateProfileName = async (displayName: string) => {
@@ -812,17 +973,44 @@ export default function App() {
   };
 
   const handleAdminDeleteRun = async (runId: string) => {
+    const target = leaderboardEntriesRef.current.find((e) => e.id === runId);
     await adminDeleteRun(runId);
     setLeaderboardEntries((prev) => prev.filter((e) => e.id !== runId));
+    if (pinnedGhostRunIdRef.current === runId) {
+      setPinnedGhostRunId(null);
+    }
+    if (!userRef.current || !target || target.playerUid === userRef.current.uid) {
+      setRecords(
+        deleteMatchingLocalRaceRecords([
+          { runId, seed: target?.seed, timeMs: target?.timeMs },
+        ])
+      );
+    }
   };
 
   const handleAdminDeletePlayerRuns = async (
-    _playerUid: string,
+    playerUid: string,
     runIds: string[]
   ) => {
-    await adminDeleteRunsForPlayer(runIds);
     const deletedSet = new Set(runIds);
+    const targets = leaderboardEntriesRef.current
+      .filter((e) => deletedSet.has(e.id))
+      .map((e) => ({ runId: e.id, seed: e.seed, timeMs: e.timeMs }));
+    await adminDeleteRunsForPlayer(runIds);
     setLeaderboardEntries((prev) => prev.filter((e) => !deletedSet.has(e.id)));
+    if (
+      pinnedGhostRunIdRef.current &&
+      deletedSet.has(pinnedGhostRunIdRef.current)
+    ) {
+      setPinnedGhostRunId(null);
+    }
+    if (!userRef.current || userRef.current.uid === playerUid) {
+      setRecords(
+        deleteMatchingLocalRaceRecords(
+          targets.length > 0 ? targets : runIds.map((runId) => ({ runId }))
+        )
+      );
+    }
   };
 
   const handleAdminSetPlayerBan = async (
@@ -864,11 +1052,13 @@ export default function App() {
       const nextTrack = generateTrack(targetSeed, 'seeded');
       trackRef.current = nextTrack;
       setTrack(nextTrack);
-      lastRemoteGhostsRef.current = { seed: nextTrack.seed, ghosts: [] };
+      lastRemoteGhostsRef.current = {
+        seed: nextTrack.seed,
+        ghosts: [],
+        ownCloudPb: null,
+      };
       lastEngineGhostSigRef.current = '';
-      const best = getPersonalBestForSeed(nextTrack.seed)?.timeMs ?? null;
-      setPersonalBestMs(best);
-      const pb = getBestGhostForSeed(nextTrack.seed);
+      const pb = resolveValidLocalPbGhost(nextTrack.seed);
       engineRef.current?.loadTrack(nextTrack, pb ? [pb] : []);
     }
 
@@ -885,7 +1075,15 @@ export default function App() {
       lastRemoteGhostsRef.current.seed === targetSeed
         ? lastRemoteGhostsRef.current.ghosts
         : [];
-    const immediateList = applyTrackGhosts(existingRemote, targetSeed, entry.id);
+    const immediateList = applyTrackGhosts(
+      existingRemote,
+      targetSeed,
+      entry.id,
+      undefined,
+      lastRemoteGhostsRef.current.seed === targetSeed
+        ? lastRemoteGhostsRef.current.ownCloudPb
+        : null
+    );
     trackGhostsRef.current = immediateList;
 
     startRace();
@@ -908,11 +1106,20 @@ export default function App() {
           tagged,
           ...currentRemote.filter((g) => g.id !== entry.id),
         ];
-        lastRemoteGhostsRef.current = { seed: targetSeed, ghosts: updatedRemote };
+        lastRemoteGhostsRef.current = {
+          seed: targetSeed,
+          ghosts: updatedRemote,
+          ownCloudPb:
+            lastRemoteGhostsRef.current.seed === targetSeed
+              ? lastRemoteGhostsRef.current.ownCloudPb
+              : null,
+        };
         const combined = applyTrackGhosts(
           updatedRemote,
           targetSeed,
-          pinnedGhostRunIdRef.current
+          pinnedGhostRunIdRef.current,
+          undefined,
+          lastRemoteGhostsRef.current.ownCloudPb
         );
         trackGhostsRef.current = combined;
       })
@@ -934,7 +1141,15 @@ export default function App() {
       lastRemoteGhostsRef.current.seed === seed
         ? lastRemoteGhostsRef.current.ghosts
         : [];
-    const immediateList = applyTrackGhosts(currentRemote, seed, null);
+    const immediateList = applyTrackGhosts(
+      currentRemote,
+      seed,
+      null,
+      undefined,
+      lastRemoteGhostsRef.current.seed === seed
+        ? lastRemoteGhostsRef.current.ownCloudPb
+        : null
+    );
     trackGhostsRef.current = immediateList;
     startRace();
 
@@ -945,8 +1160,22 @@ export default function App() {
       { pinnedRunId: null, maxGhosts: 4, includeOwnFallback: true }
     ).then((remoteGhosts) => {
       if (trackRef.current.seed !== seed) return;
-      lastRemoteGhostsRef.current = { seed, ghosts: remoteGhosts };
-      const combined = applyTrackGhosts(remoteGhosts, seed, null);
+      const ownCloudPb =
+        lastRemoteGhostsRef.current.seed === seed
+          ? lastRemoteGhostsRef.current.ownCloudPb
+          : null;
+      lastRemoteGhostsRef.current = {
+        seed,
+        ghosts: remoteGhosts,
+        ownCloudPb,
+      };
+      const combined = applyTrackGhosts(
+        remoteGhosts,
+        seed,
+        null,
+        undefined,
+        ownCloudPb
+      );
       trackGhostsRef.current = combined;
     });
   };
@@ -978,10 +1207,6 @@ export default function App() {
 
   const pinnedGhostEntry = pinnedGhostRunId
     ? leaderboardEntries.find((e) => e.id === pinnedGhostRunId) ?? null
-    : null;
-  const isAdmin = isAdminUser(user, hasAdminDoc);
-  const myPlayerStats = user
-    ? playerStats.find((s) => s.uid === user.uid) ?? null
     : null;
 
   return (
@@ -1105,10 +1330,12 @@ export default function App() {
             startRace();
           }}
           onImportGhost={handleImportGhost}
+          onDeleteRecord={(recordId) => {
+            setRecords(deleteRaceRecordById(recordId));
+          }}
           onClearHistory={() => {
             clearRaceRecords();
             setRecords([]);
-            setPersonalBestMs(null);
           }}
           onClose={() => setSubModal(null)}
         />

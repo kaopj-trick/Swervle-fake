@@ -1,4 +1,10 @@
-import type { BiomeType, GhostFrame, GhostRecording, MapMode } from './types';
+import type {
+  BiomeType,
+  GhostFrame,
+  GhostRecording,
+  MapMode,
+  RaceRecord,
+} from './types';
 
 export const BLUEPRINT_LIMITS = {
   UID_MAX: 128,
@@ -453,6 +459,85 @@ export function groupLeaderboardByPlayer(
 
   summaries.sort((a, b) => a.bestTimeMs - b.bestTimeMs);
   return summaries;
+}
+
+/**
+ * Computes the effective Personal Best (ms) for a track seed.
+ * When signed in and leaderboard data has synced from Firestore, the cloud
+ * leaderboard entries are authoritative for posted runs so deleting a PB run
+ * on the leaderboard immediately updates PB (even for runs deleted elsewhere or
+ * before remoteRunId tracking existed).
+ */
+export function computeEffectivePersonalBestMs(params: {
+  seed: string;
+  userUid: string | null;
+  leaderboardEntries: LeaderboardEntry[];
+  leaderboardSynced: boolean;
+  localRecords: RaceRecord[];
+  isBanned?: boolean;
+  pendingRun?: { seed: string; timeMs: number } | null;
+}): number | null {
+  const candidates: number[] = [];
+
+  if (params.userUid && params.leaderboardSynced && !params.isBanned) {
+    for (const entry of params.leaderboardEntries) {
+      if (entry.playerUid === params.userUid && entry.seed === params.seed) {
+        candidates.push(entry.timeMs);
+      }
+    }
+    if (params.pendingRun && params.pendingRun.seed === params.seed) {
+      candidates.push(params.pendingRun.timeMs);
+    }
+    for (const r of params.localRecords) {
+      if (r.seed === params.seed && r.syncStatus === 'failed') {
+        candidates.push(r.timeMs);
+      }
+    }
+  } else {
+    for (const r of params.localRecords) {
+      if (r.seed === params.seed) {
+        candidates.push(r.timeMs);
+      }
+    }
+  }
+
+  if (candidates.length === 0) return null;
+  return Math.min(...candidates);
+}
+
+/**
+ * Verifies whether a locally cached PB ghost still corresponds to an active
+ * cloud run (or is an explicitly imported rival ghost) when signed in.
+ */
+export function isLocalPbGhostValid(params: {
+  seed: string;
+  localPbGhost: GhostRecording | null;
+  isImportedGhost: boolean;
+  userUid: string | null;
+  leaderboardEntries: LeaderboardEntry[];
+  leaderboardSynced: boolean;
+  isBanned?: boolean;
+  pendingRun?: { seed: string; timeMs: number } | null;
+}): boolean {
+  const ghost = params.localPbGhost;
+  if (!ghost) return false;
+  if (params.isImportedGhost) return true;
+  if (!params.userUid || !params.leaderboardSynced || params.isBanned) {
+    return true;
+  }
+  if (
+    params.pendingRun &&
+    params.pendingRun.seed === params.seed &&
+    Math.abs(Math.round(params.pendingRun.timeMs) - Math.round(ghost.timeMs)) <= 2
+  ) {
+    return true;
+  }
+  return params.leaderboardEntries.some(
+    (e) =>
+      e.playerUid === params.userUid &&
+      e.seed === params.seed &&
+      Math.abs(Math.round(e.timeMs) - Math.round(ghost.timeMs)) <= 2
+  );
 }
 
 export function formatFirebaseAuthError(

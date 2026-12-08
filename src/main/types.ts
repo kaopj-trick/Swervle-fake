@@ -211,6 +211,8 @@ export interface RaceRecord {
   maxBackwardSpeed: number;
   maxSpeed: number;
   ghost?: GhostRecording;
+  remoteRunId?: string;
+  syncStatus?: 'local' | 'posted' | 'failed';
 }
 
 export interface GarageConfig {
