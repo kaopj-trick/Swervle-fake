@@ -168,7 +168,7 @@ service cloud.firestore {
     function isValidGhostFrame(frame) {
       return frame is map
         && frame.keys().hasAll(['t', 'x', 'y', 'z', 'yaw', 'pitch', 'roll', 'steerAngle', 'frenzyMode'])
-        && frame.keys().hasOnly(['t', 'x', 'y', 'z', 'yaw', 'pitch', 'roll', 'steerAngle', 'frenzyMode'])
+        && frame.keys().hasOnly(['t', 'x', 'y', 'z', 'yaw', 'pitch', 'roll', 'steerAngle', 'frenzyMode', 'keys'])
         && frame.t is number && frame.t >= 0 && frame.t <= 36000
         && frame.x is number
         && frame.y is number
@@ -177,7 +177,8 @@ service cloud.firestore {
         && frame.pitch is number
         && frame.roll is number
         && frame.steerAngle is number
-        && frame.frenzyMode is bool;
+        && frame.frenzyMode is bool
+        && (!('keys' in frame) || (frame.keys is int && frame.keys >= 0 && frame.keys <= 31));
     }
 
     function isValidRaceGhost(data) {
@@ -220,6 +221,40 @@ service cloud.firestore {
         && data.frames.size() >= 1
         && data.frames.size() <= 1200
         && isValidGhostFrame(data.frames[0])
+        && data.isPublic is bool
+        && data.isPublic == true
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRaceGhostInputs(data) {
+      return data.keys().hasAll([
+          'runId',
+          'playerUid',
+          'seed',
+          'keyMasks',
+          'isPublic',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'runId',
+          'playerUid',
+          'seed',
+          'keyMasks',
+          'isPublic',
+          'createdAt'
+        ])
+        && isValidId(data.runId)
+        && isValidId(data.playerUid)
+        && data.seed is string
+        && data.seed.size() >= 1
+        && data.seed.size() <= 64
+        && data.seed.matches('^[a-zA-Z0-9_\\- ]+$')
+        && data.keyMasks is list
+        && data.keyMasks.size() >= 1
+        && data.keyMasks.size() <= 1200
+        && data.keyMasks[0] is int
+        && data.keyMasks[0] >= 0
+        && data.keyMasks[0] <= 31
         && data.isPublic is bool
         && data.isPublic == true
         && data.createdAt is timestamp;
@@ -334,6 +369,25 @@ service cloud.firestore {
       allow create: if isVerifiedUser()
         && isValidId(runId)
         && isValidRaceGhost(incoming())
+        && incoming().runId == runId
+        && incoming().playerUid == request.auth.uid
+        && incoming().isPublic == true
+        && incoming().createdAt == request.time
+        && isCallerNotBanned()
+        && existsAfter(/databases/$(database)/documents/raceTimes/$(runId))
+        && getAfter(/databases/$(database)/documents/raceTimes/$(runId)).data.playerUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/raceTimes/$(runId)).data.seed == incoming().seed;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(runId);
+    }
+
+    // Lazy-loaded Driver Input Logs (fetched only when watching a replay, atomic with raceTimes/{runId})
+    match /raceGhostInputs/{runId} {
+      allow get: if isValidId(runId) && existing().isPublic == true;
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(runId)
+        && isValidRaceGhostInputs(incoming())
         && incoming().runId == runId
         && incoming().playerUid == request.auth.uid
         && incoming().isPublic == true

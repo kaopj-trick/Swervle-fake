@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   Award,
+  Eye,
   Ghost,
   LogIn,
   Play,
@@ -38,6 +39,8 @@ interface LeaderboardModalProps {
   onSignIn: () => Promise<void>;
   onPlaySeed: (seed: string) => void;
   onRaceGhost: (entry: LeaderboardEntry) => void;
+  onWatchGhost?: (entry: LeaderboardEntry) => void;
+  watchingRunId?: string | null;
   onRaceTrackGhosts?: () => void;
   onAdminDeleteRun?: (runId: string) => Promise<void>;
   onOpenAdmin?: () => void;
@@ -66,6 +69,8 @@ export function LeaderboardModal({
   onSignIn,
   onPlaySeed,
   onRaceGhost,
+  onWatchGhost,
+  watchingRunId = null,
   onRaceTrackGhosts,
   onAdminDeleteRun,
   onOpenAdmin,
@@ -81,6 +86,7 @@ export function LeaderboardModal({
   );
   const [deletingRunId, setDeletingRunId] = useState<string | null>(null);
   const [adminError, setAdminError] = useState<string | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState(50);
 
   const seedFilter = scope === 'track' ? currentSeed : null;
 
@@ -258,6 +264,7 @@ export function LeaderboardModal({
                 onClick={() => {
                   setScope('track');
                   setSelectedPlayerUid('');
+                  setVisibleLimit(50);
                 }}
                 className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
                   scope === 'track'
@@ -272,6 +279,7 @@ export function LeaderboardModal({
                 onClick={() => {
                   setScope('all');
                   setSelectedPlayerUid('');
+                  setVisibleLimit(50);
                 }}
                 className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
                   scope === 'all'
@@ -308,7 +316,10 @@ export function LeaderboardModal({
               <select
                 aria-label="Filter by player"
                 value={selectedPlayerUid}
-                onChange={(e) => setSelectedPlayerUid(e.target.value)}
+                onChange={(e) => {
+                  setSelectedPlayerUid(e.target.value);
+                  setVisibleLimit(50);
+                }}
                 className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200 text-xs font-semibold focus:outline-none focus:border-cyan-400"
               >
                 <option value="">All Players ({availablePlayers.length})</option>
@@ -323,7 +334,10 @@ export function LeaderboardModal({
             <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800">
               <button
                 type="button"
-                onClick={() => setViewMode('all-runs')}
+                onClick={() => {
+                  setViewMode('all-runs');
+                  setVisibleLimit(50);
+                }}
                 className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
                   viewMode === 'all-runs'
                     ? 'bg-cyan-500 text-slate-950'
@@ -334,7 +348,10 @@ export function LeaderboardModal({
               </button>
               <button
                 type="button"
-                onClick={() => setViewMode('by-player')}
+                onClick={() => {
+                  setViewMode('by-player');
+                  setVisibleLimit(50);
+                }}
                 className={`flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
                   viewMode === 'by-player'
                     ? 'bg-cyan-500 text-slate-950'
@@ -346,7 +363,10 @@ export function LeaderboardModal({
               </button>
               <button
                 type="button"
-                onClick={() => setViewMode('elo')}
+                onClick={() => {
+                  setViewMode('elo');
+                  setVisibleLimit(50);
+                }}
                 data-testid="leaderboard-elo-tab"
                 className={`flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
                   viewMode === 'elo'
@@ -391,7 +411,7 @@ export function LeaderboardModal({
                 claim your Elo rating!
               </div>
             ) : (
-              eloRows.map((row, idx) => {
+              eloRows.slice(0, visibleLimit).map((row, idx) => {
                 const isMine = user?.uid === row.uid;
                 const rank = idx + 1;
                 return (
@@ -467,7 +487,7 @@ export function LeaderboardModal({
                 the first time!
               </div>
             ) : (
-              rankedRuns.map((entry, idx) => {
+              rankedRuns.slice(0, visibleLimit).map((entry, idx) => {
                 const isMine = user?.uid === entry.playerUid;
                 const rank = idx + 1;
                 const playerElo =
@@ -545,23 +565,40 @@ export function LeaderboardModal({
                         {formatRaceTime(entry.timeMs)}
                       </span>
                       {entry.hasGhost ? (
-                        <button
-                          type="button"
-                          onClick={() => onRaceGhost(entry)}
-                          aria-label={`Race Ghost ${entry.playerName} ${formatRaceTime(entry.timeMs)}`}
-                          className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold transition-colors whitespace-nowrap ${
-                            pinnedGhostRunId === entry.id
-                              ? 'bg-cyan-500 text-slate-950'
-                              : 'bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300'
-                          }`}
-                        >
-                          <Ghost className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>
-                            {pinnedGhostRunId === entry.id
-                              ? 'Target Ghost'
-                              : 'Race Ghost'}
-                          </span>
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          {onWatchGhost && (
+                            <button
+                              type="button"
+                              disabled={watchingRunId === entry.id}
+                              onClick={() => onWatchGhost(entry)}
+                              aria-label={`Watch Ghost ${entry.playerName} ${formatRaceTime(entry.timeMs)}`}
+                              title="Watch ghost replay with input keys"
+                              className="flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-60 border border-slate-700 text-slate-100 text-xs font-semibold transition-colors whitespace-nowrap"
+                            >
+                              <Eye className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
+                              <span>
+                                {watchingRunId === entry.id ? 'Loading...' : 'Watch'}
+                              </span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onRaceGhost(entry)}
+                            aria-label={`Race Ghost ${entry.playerName} ${formatRaceTime(entry.timeMs)}`}
+                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold transition-colors whitespace-nowrap ${
+                              pinnedGhostRunId === entry.id
+                                ? 'bg-cyan-500 text-slate-950'
+                                : 'bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300'
+                            }`}
+                          >
+                            <Ghost className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>
+                              {pinnedGhostRunId === entry.id
+                                ? 'Target Ghost'
+                                : 'Race Ghost'}
+                            </span>
+                          </button>
+                        </div>
                       ) : entry.seed !== currentSeed ? (
                         <button
                           type="button"
@@ -622,7 +659,7 @@ export function LeaderboardModal({
               No player times recorded here yet.
             </div>
           ) : (
-            groupedPlayers.map((player, idx) => {
+            groupedPlayers.slice(0, visibleLimit).map((player, idx) => {
               const isMine = user?.uid === player.playerUid;
               const playerElo =
                 statsMap.get(player.playerUid)?.elo ??
@@ -672,38 +709,54 @@ export function LeaderboardModal({
                     {player.runs.map((run, rIdx) => {
                       const canRaceGhost = Boolean(run.hasGhost);
                       return canRaceGhost ? (
-                        <button
+                        <div
                           key={run.id}
-                          type="button"
-                          onClick={() => onRaceGhost(run)}
-                          title="Race against this ghost"
-                          className={`px-2.5 py-1 rounded border flex items-center gap-1.5 text-xs transition-colors ${
+                          className={`flex items-center rounded border overflow-hidden ${
                             pinnedGhostRunId === run.id
                               ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
-                              : 'bg-slate-950 hover:bg-slate-800 border-slate-800 hover:border-cyan-500/50'
+                              : 'bg-slate-950 border-slate-800'
                           }`}
                         >
-                          <span className="text-slate-500 font-mono-tabular">
-                            {rIdx + 1}.
-                          </span>
-                          <span className="font-mono-tabular font-semibold text-slate-100">
-                            {formatRaceTime(run.timeMs)}
-                          </span>
-                          {scope === 'all' && (
-                            <span className="text-[11px] text-slate-400 font-mono-tabular">
-                              ({run.seed})
+                          <button
+                            type="button"
+                            onClick={() => onRaceGhost(run)}
+                            title="Race against this ghost"
+                            className="px-2.5 py-1 hover:bg-slate-800 flex items-center gap-1.5 text-xs transition-colors"
+                          >
+                            <span className="text-slate-500 font-mono-tabular">
+                              {rIdx + 1}.
                             </span>
-                          )}
-                          {run.usedFrenzy && (
-                            <span className="text-[10px] text-cyan-400 font-bold">
-                              F
+                            <span className="font-mono-tabular font-semibold text-slate-100">
+                              {formatRaceTime(run.timeMs)}
                             </span>
+                            {scope === 'all' && (
+                              <span className="text-[11px] text-slate-400 font-mono-tabular">
+                                ({run.seed})
+                              </span>
+                            )}
+                            {run.usedFrenzy && (
+                              <span className="text-[10px] text-cyan-400 font-bold">
+                                F
+                              </span>
+                            )}
+                            <Ghost
+                              className="w-3 h-3 text-cyan-400"
+                              aria-hidden="true"
+                            />
+                          </button>
+                          {onWatchGhost && (
+                            <button
+                              type="button"
+                              disabled={watchingRunId === run.id}
+                              onClick={() => onWatchGhost(run)}
+                              title="Watch ghost replay & inputs"
+                              aria-label={`Watch ${player.playerName} run ${rIdx + 1} (${formatRaceTime(run.timeMs)})`}
+                              className="px-2 py-1 border-l border-slate-800 hover:bg-slate-800 text-sky-400 hover:text-sky-300 transition-colors flex items-center"
+                            >
+                              <Eye className="w-3 h-3" aria-hidden="true" />
+                            </button>
                           )}
-                          <Ghost
-                            className="w-3 h-3 text-cyan-400"
-                            aria-hidden="true"
-                          />
-                        </button>
+                        </div>
                       ) : (
                         <div
                           key={run.id}
@@ -734,6 +787,25 @@ export function LeaderboardModal({
               );
             })
           )}
+          {(() => {
+            const total =
+              viewMode === 'elo'
+                ? eloRows.length
+                : viewMode === 'all-runs'
+                  ? rankedRuns.length
+                  : groupedPlayers.length;
+            const remaining = total - visibleLimit;
+            if (remaining <= 0) return null;
+            return (
+              <button
+                type="button"
+                onClick={() => setVisibleLimit((v) => v + 50)}
+                className="w-full py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-cyan-300 transition-colors"
+              >
+                Show {Math.min(50, remaining)} More ({remaining} remaining)
+              </button>
+            );
+          })()}
         </div>
 
         <div className="flex items-center justify-between gap-2">

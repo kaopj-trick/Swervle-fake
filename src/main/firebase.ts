@@ -43,10 +43,13 @@ import {
   sanitizeHexColor,
   sanitizeSeedForFirestore,
   selectLeaderboardGhostEntries,
+  splitGhostFramesAndInputMasks,
+  validateRaceGhostInputsPayload,
   validateRaceGhostPayload,
   validateRaceTimePayload,
   validateUserProfilePayload,
   type LeaderboardEntry,
+  type RaceGhostInputsWritePayload,
   type UserProfile,
 } from './leaderboard';
 import type { BiomeType, GhostFrame, GhostRecording, MapMode } from './types';
@@ -321,6 +324,9 @@ export async function submitRaceTime(params: {
       ? prepareGhostFramesForFirestore(params.ghostFrames)
       : [];
   const hasGhost = preparedFrames.length > 0;
+  const { poseFrames, keyMasks } = hasGhost
+    ? splitGhostFramesAndInputMasks(preparedFrames)
+    : { poseFrames: [], keyMasks: null };
 
   const payload = {
     playerUid: params.user.uid,
@@ -356,6 +362,8 @@ export async function submitRaceTime(params: {
     isPublic: true;
   } | null = null;
 
+  let ghostInputsPayload: RaceGhostInputsWritePayload | null = null;
+
   if (hasGhost) {
     ghostPayload = {
       runId,
@@ -364,12 +372,26 @@ export async function submitRaceTime(params: {
       carColor,
       seed,
       timeMs,
-      frames: preparedFrames,
+      frames: poseFrames,
       isPublic: true as const,
     };
     const ghostValidationErr = validateRaceGhostPayload(ghostPayload);
     if (ghostValidationErr) {
       throw new Error(ghostValidationErr);
+    }
+
+    if (keyMasks && keyMasks.length === poseFrames.length) {
+      ghostInputsPayload = {
+        runId,
+        playerUid: params.user.uid,
+        seed,
+        keyMasks,
+        isPublic: true as const,
+      };
+      const inputsErr = validateRaceGhostInputsPayload(ghostInputsPayload);
+      if (inputsErr) {
+        throw new Error(inputsErr);
+      }
     }
   }
 
@@ -383,6 +405,12 @@ export async function submitRaceTime(params: {
     if (ghostPayload) {
       batch.set(doc(db, 'raceGhosts', runId), {
         ...ghostPayload,
+        createdAt: ts,
+      });
+    }
+    if (ghostInputsPayload) {
+      batch.set(doc(db, 'raceGhostInputs', runId), {
+        ...ghostInputsPayload,
         createdAt: ts,
       });
     }
@@ -416,36 +444,56 @@ function mapLeaderboardDoc(id: string, data: DocumentData): LeaderboardEntry {
   };
 }
 
-const ghostCache = new Map<string, GhostRecording | null>();
+const ghostPoseCache = new Map<string, GhostRecording | null>();
+const ghostInputsCache = new Map<string, number[] | null>();
+const legacyGhostKeysCache = new Map<string, number[] | null>();
 
-export async function fetchLeaderboardGhost(
+async function fetchGhostPoseRecording(
   runId: string
 ): Promise<GhostRecording | null> {
-  if (ghostCache.has(runId)) {
-    return ghostCache.get(runId) ?? null;
+  if (ghostPoseCache.has(runId)) {
+    return ghostPoseCache.get(runId) ?? null;
   }
   const path = `raceGhosts/${runId}`;
   try {
     const snap = await getDoc(doc(db, 'raceGhosts', runId));
     if (!snap.exists()) {
-      ghostCache.set(runId, null);
+      ghostPoseCache.set(runId, null);
+      legacyGhostKeysCache.set(runId, null);
       return null;
     }
     const data = snap.data() as DocumentData;
     const rawFrames = Array.isArray(data.frames) ? data.frames : [];
-    const frames: GhostFrame[] = rawFrames.map((f: DocumentData) => ({
-      t: Number(f.t ?? 0),
-      x: Number(f.x ?? 0),
-      y: Number(f.y ?? 0),
-      z: Number(f.z ?? 0),
-      yaw: Number(f.yaw ?? 0),
-      pitch: Number(f.pitch ?? 0),
-      roll: Number(f.roll ?? 0),
-      steerAngle: Number(f.steerAngle ?? 0),
-      frenzyMode: Boolean(f.frenzyMode),
-    }));
+    let hasLegacyKeys = false;
+    const legacyMasks: number[] = [];
+    const frames: GhostFrame[] = rawFrames.map((f: DocumentData) => {
+      const frame: GhostFrame = {
+        t: Number(f.t ?? 0),
+        x: Number(f.x ?? 0),
+        y: Number(f.y ?? 0),
+        z: Number(f.z ?? 0),
+        yaw: Number(f.yaw ?? 0),
+        pitch: Number(f.pitch ?? 0),
+        roll: Number(f.roll ?? 0),
+        steerAngle: Number(f.steerAngle ?? 0),
+        frenzyMode: Boolean(f.frenzyMode),
+      };
+      if (
+        typeof f.keys === 'number' &&
+        Number.isInteger(f.keys) &&
+        f.keys >= 0 &&
+        f.keys <= 31
+      ) {
+        hasLegacyKeys = true;
+        legacyMasks.push(f.keys);
+      } else {
+        legacyMasks.push(0);
+      }
+      return frame;
+    });
     if (frames.length === 0) {
-      ghostCache.set(runId, null);
+      ghostPoseCache.set(runId, null);
+      legacyGhostKeysCache.set(runId, null);
       return null;
     }
     const recording: GhostRecording = {
@@ -457,11 +505,70 @@ export async function fetchLeaderboardGhost(
       label: sanitizeDisplayName(data.playerName),
       frames,
     };
-    ghostCache.set(runId, recording);
+    ghostPoseCache.set(runId, recording);
+    legacyGhostKeysCache.set(runId, hasLegacyKeys ? legacyMasks : null);
     return recording;
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
+}
+
+async function fetchGhostInputMasks(runId: string): Promise<number[] | null> {
+  if (ghostInputsCache.has(runId)) {
+    return ghostInputsCache.get(runId) ?? null;
+  }
+  try {
+    const snap = await getDoc(doc(db, 'raceGhostInputs', runId));
+    if (!snap.exists()) {
+      ghostInputsCache.set(runId, null);
+      return null;
+    }
+    const data = snap.data() as DocumentData;
+    const raw = Array.isArray(data.keyMasks) ? data.keyMasks : [];
+    const masks: number[] = [];
+    for (const v of raw) {
+      if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 31) {
+        masks.push(v);
+      } else {
+        masks.push(0);
+      }
+    }
+    const result = masks.length > 0 ? masks : null;
+    ghostInputsCache.set(runId, result);
+    return result;
+  } catch {
+    // Non-fatal fallback: older runs without a separate input doc infer inputs cleanly
+    return null;
+  }
+}
+
+export async function fetchLeaderboardGhost(
+  runId: string,
+  options?: { includeInputs?: boolean }
+): Promise<GhostRecording | null> {
+  const includeInputs = Boolean(options?.includeInputs);
+  if (!includeInputs) {
+    return fetchGhostPoseRecording(runId);
+  }
+
+  const [poseRecording, separatedMasks] = await Promise.all([
+    fetchGhostPoseRecording(runId),
+    fetchGhostInputMasks(runId),
+  ]);
+  if (!poseRecording) return null;
+
+  const masks = separatedMasks ?? legacyGhostKeysCache.get(runId) ?? null;
+  if (!masks || masks.length === 0) {
+    return poseRecording;
+  }
+
+  return {
+    ...poseRecording,
+    frames: poseRecording.frames.map((frame, idx) => {
+      const mask = idx < masks.length ? masks[idx] : undefined;
+      return mask !== undefined ? { ...frame, keys: mask } : frame;
+    }),
+  };
 }
 
 export async function fetchTrackLeaderboardGhosts(
@@ -821,8 +928,11 @@ export async function adminDeleteRun(runId: string): Promise<void> {
     const batch = writeBatch(db);
     batch.delete(doc(db, 'raceTimes', runId));
     batch.delete(doc(db, 'raceGhosts', runId));
+    batch.delete(doc(db, 'raceGhostInputs', runId));
     await batch.commit();
-    ghostCache.delete(runId);
+    ghostPoseCache.delete(runId);
+    ghostInputsCache.delete(runId);
+    legacyGhostKeysCache.delete(runId);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -833,7 +943,7 @@ export async function adminDeleteRunsForPlayer(
 ): Promise<number> {
   if (runIds.length === 0) return 0;
   let deleted = 0;
-  const chunkSize = 200; // 2 deletes per run = 400 ops <= 500 batch limit
+  const chunkSize = 150; // 3 deletes per run = 450 ops <= 500 batch limit
   for (let i = 0; i < runIds.length; i += chunkSize) {
     const chunk = runIds.slice(i, i + chunkSize);
     try {
@@ -841,7 +951,10 @@ export async function adminDeleteRunsForPlayer(
       for (const runId of chunk) {
         batch.delete(doc(db, 'raceTimes', runId));
         batch.delete(doc(db, 'raceGhosts', runId));
-        ghostCache.delete(runId);
+        batch.delete(doc(db, 'raceGhostInputs', runId));
+        ghostPoseCache.delete(runId);
+        ghostInputsCache.delete(runId);
+        legacyGhostKeysCache.delete(runId);
       }
       await batch.commit();
       deleted += chunk.length;

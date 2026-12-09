@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Play, Trash2, Upload, X } from 'lucide-react';
+import { Eye, Play, Trash2, Upload, X } from 'lucide-react';
 import type { GhostRecording, RaceRecord } from '../main/types';
 import { formatRaceTime, validateGhostJson } from '../main/storage';
 
 interface PastRacesModalProps {
   records: RaceRecord[];
   onPlaySeed: (seed: string) => void;
+  onWatchGhost?: (record: RaceRecord) => void;
   onImportGhost: (ghost: GhostRecording) => void;
   onDeleteRecord?: (recordId: string) => void;
   onClearHistory: () => void;
@@ -15,6 +16,7 @@ interface PastRacesModalProps {
 export function PastRacesModal({
   records,
   onPlaySeed,
+  onWatchGhost,
   onImportGhost,
   onDeleteRecord,
   onClearHistory,
@@ -96,6 +98,19 @@ export function PastRacesModal({
                 </div>
 
                 <div className="flex items-center gap-2">
+                  {onWatchGhost &&
+                    r.ghost &&
+                    r.ghost.frames.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onWatchGhost(r)}
+                        aria-label={`Watch Ghost ${r.seed} ${formatRaceTime(r.timeMs)}`}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold transition-colors whitespace-nowrap"
+                      >
+                        <Eye className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
+                        <span>Watch</span>
+                      </button>
+                    )}
                   <button
                     type="button"
                     onClick={() => onPlaySeed(r.seed)}

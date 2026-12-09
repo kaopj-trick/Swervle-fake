@@ -7,6 +7,7 @@ import { LeaderboardModal } from './components/LeaderboardModal';
 import { PastRacesModal } from './components/PastRacesModal';
 import { PauseModal } from './components/PauseModal';
 import { RaceHud } from './components/RaceHud';
+import { ReplayHud } from './components/ReplayHud';
 import { ResultsModal } from './components/ResultsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TitleMenu } from './components/TitleMenu';
@@ -53,6 +54,7 @@ import {
   SceneEngine,
   type HudTelemetry,
   type RaceFinishPayload,
+  type ReplayTelemetry,
 } from './main/SceneEngine';
 import {
   clearRaceRecords,
@@ -174,6 +176,10 @@ export default function App() {
   const [showPostRaceLeaderboard, setShowPostRaceLeaderboard] = useState(false);
   const [pinnedGhostRunId, setPinnedGhostRunId] = useState<string | null>(null);
   const [trackGhosts, setTrackGhosts] = useState<GhostRecording[]>([]);
+  const [replayGhost, setReplayGhost] = useState<GhostRecording | null>(null);
+  const [replayTelemetry, setReplayTelemetry] =
+    useState<ReplayTelemetry | null>(null);
+  const [watchingRunId, setWatchingRunId] = useState<string | null>(null);
 
   const [telemetry, setTelemetry] = useState<HudTelemetry>({
     elapsedMs: 0,
@@ -215,6 +221,11 @@ export default function App() {
   const recordsRef = useRef<RaceRecord[]>(records);
   const garageRef = useRef<GarageConfig>(garage);
   const bannerTimerRef = useRef<number>(0);
+  const replayGhostRef = useRef<GhostRecording | null>(replayGhost);
+  const replayTelemetryRef = useRef<ReplayTelemetry | null>(replayTelemetry);
+  const replayReturnTargetRef = useRef<
+    'title' | 'history' | 'leaderboard' | 'gameover' | 'gameover-leaderboard'
+  >('title');
 
   trackRef.current = track;
   gameStateRef.current = gameState;
@@ -230,6 +241,8 @@ export default function App() {
   pendingSubmissionRef.current = pendingSubmission;
   recordsRef.current = records;
   garageRef.current = garage;
+  replayGhostRef.current = replayGhost;
+  replayTelemetryRef.current = replayTelemetry;
 
   const isAdmin = isAdminUser(user, hasAdminDoc);
   const myPlayerStats = user
@@ -311,16 +324,18 @@ export default function App() {
   const refreshLeaderboard = useCallback(async () => {
     setLeaderboardLoading(true);
     setLeaderboardError(null);
+    const statsPromise = fetchPlayerStatsOnce()
+      .then((stats) => {
+        if (stats.length > 0) {
+          setPlayerStats(stats);
+        }
+      })
+      .catch(() => undefined);
     try {
-      const [list, stats] = await Promise.all([
-        fetchLeaderboardOnce(),
-        fetchPlayerStatsOnce().catch(() => [] as PlayerStatsRecord[]),
-      ]);
+      const list = await fetchLeaderboardOnce();
       setLeaderboardEntries(list);
       setLeaderboardSynced(true);
-      if (stats.length > 0) {
-        setPlayerStats(stats);
-      }
+      await statsPromise;
     } catch (err) {
       setLeaderboardError(
         err instanceof Error
@@ -433,7 +448,9 @@ export default function App() {
     [resolveValidLocalPbGhost]
   );
 
-  // Sync local PB ghost + top other players' leaderboard ghosts for the active track
+  const isRacingNow = gameState === 'playing' || gameState === 'paused';
+
+  // Sync local PB ghost immediately; lazy-fetch remote opponent ghost poses only while actively racing
   useEffect(() => {
     let cancelled = false;
     if (lastRemoteGhostsRef.current.seed !== track.seed) {
@@ -462,8 +479,14 @@ export default function App() {
       validLocalPb ? null : lastRemoteGhostsRef.current.ownCloudPb
     );
 
+    if (!isRacingNow || !showGhost || !leaderboardSynced) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
     const ownCloudPbPromise = ownCloudPbEntry
-      ? fetchLeaderboardGhost(ownCloudPbEntry.id)
+      ? fetchLeaderboardGhost(ownCloudPbEntry.id, { includeInputs: false })
           .then((g) =>
             g
               ? {
@@ -509,6 +532,8 @@ export default function App() {
       cancelled = true;
     };
   }, [
+    isRacingNow,
+    showGhost,
     track.seed,
     leaderboardEntries,
     leaderboardSynced,
@@ -687,6 +712,7 @@ export default function App() {
       loadSettings(),
       {
         onHudUpdate: (hud) => setTelemetry(hud),
+        onReplayUpdate: (rep) => setReplayTelemetry(rep),
         onRaceFinish: handleRaceFinish,
         onCheckpointPass: handleCheckpointPass,
         onContextLost: (lost) => setContextLost(lost),
@@ -708,6 +734,9 @@ export default function App() {
 
   const switchTrack = useCallback(
     (nextTrack: TrackData) => {
+      engineRef.current?.stopReplay();
+      setReplayGhost(null);
+      setReplayTelemetry(null);
       setTrack(nextTrack);
       setPinnedGhostRunId(null);
       pinnedGhostRunIdRef.current = null;
@@ -745,6 +774,9 @@ export default function App() {
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
+    engineRef.current?.stopReplay();
+    setReplayGhost(null);
+    setReplayTelemetry(null);
     setSubModal(null);
     setRaceResult(null);
     setShowPostRaceLeaderboard(false);
@@ -761,6 +793,9 @@ export default function App() {
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
+    engineRef.current?.stopReplay();
+    setReplayGhost(null);
+    setReplayTelemetry(null);
     setRaceResult(null);
     setShowPostRaceLeaderboard(false);
     setCheckpointBanner(null);
@@ -806,6 +841,9 @@ export default function App() {
   }, []);
 
   const returnToMenu = useCallback(() => {
+    engineRef.current?.stopReplay();
+    setReplayGhost(null);
+    setReplayTelemetry(null);
     setRaceResult(null);
     setSubModal(null);
     engineRef.current?.resetRun();
@@ -814,12 +852,36 @@ export default function App() {
     document.body.dataset.state = 'title';
   }, []);
 
+  const exitReplay = useCallback(() => {
+    engineRef.current?.stopReplay();
+    setReplayGhost(null);
+    setReplayTelemetry(null);
+    const returnTarget = replayReturnTargetRef.current;
+    if (returnTarget === 'gameover' || returnTarget === 'gameover-leaderboard') {
+      engineRef.current?.setGameMode('gameover');
+      setShowPostRaceLeaderboard(returnTarget === 'gameover-leaderboard');
+      setGameState('gameover');
+      document.body.dataset.state = 'gameover';
+      return;
+    }
+    engineRef.current?.resetRun();
+    engineRef.current?.setGameMode('title');
+    setGameState('title');
+    document.body.dataset.state = 'title';
+    if (returnTarget === 'leaderboard' || returnTarget === 'history') {
+      setSubModal({ type: returnTarget });
+    } else {
+      setSubModal(null);
+    }
+  }, []);
+
   // Global keyboard shortcuts (R, F/Backspace, C, G, Esc, Enter/Space on title)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const isInput =
-        target?.tagName === 'INPUT' ||
+        (target?.tagName === 'INPUT' &&
+          (target as HTMLInputElement).type !== 'range') ||
         target?.tagName === 'TEXTAREA' ||
         target?.tagName === 'SELECT';
 
@@ -827,6 +889,8 @@ export default function App() {
         e.preventDefault();
         if (showAdminModalRef.current) {
           setShowAdminModal(false);
+        } else if (gameStateRef.current === 'replay') {
+          exitReplay();
         } else if (gameStateRef.current === 'playing') {
           openPause();
         } else if (gameStateRef.current === 'paused') {
@@ -838,6 +902,30 @@ export default function App() {
       }
 
       if (isInput) return;
+
+      if (gameStateRef.current === 'replay') {
+        if (e.code === 'Space') {
+          e.preventDefault();
+          const playingNow = Boolean(replayTelemetryRef.current?.playing);
+          engineRef.current?.setReplayPlaying(!playingNow);
+        } else if (e.code === 'KeyC') {
+          e.preventDefault();
+          cycleCamera();
+        } else if (e.code === 'KeyR' || e.code === 'KeyF') {
+          e.preventDefault();
+          engineRef.current?.restartReplay();
+        } else if (e.code === 'ArrowLeft') {
+          e.preventDefault();
+          const cur = replayTelemetryRef.current?.currentTimeMs ?? 0;
+          engineRef.current?.seekReplay(Math.max(0, cur - 2000));
+        } else if (e.code === 'ArrowRight') {
+          e.preventDefault();
+          const cur = replayTelemetryRef.current?.currentTimeMs ?? 0;
+          const dur = replayTelemetryRef.current?.durationMs ?? 0;
+          engineRef.current?.seekReplay(Math.min(dur, cur + 2000));
+        }
+        return;
+      }
 
       if (
         gameStateRef.current === 'title' &&
@@ -887,6 +975,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     cycleCamera,
+    exitReplay,
     openPause,
     recoverCheckpoint,
     restartRace,
@@ -1041,7 +1130,7 @@ export default function App() {
 
   const handleOpenLeaderboard = () => {
     setSubModal({ type: 'leaderboard' });
-    if (!user) {
+    if (!user && !leaderboardSynced && !leaderboardLoading) {
       void refreshLeaderboard();
     }
   };
@@ -1180,6 +1269,141 @@ export default function App() {
     });
   };
 
+  const startWatchingGhost = (
+    ghost: GhostRecording,
+    returnTarget:
+      | 'title'
+      | 'history'
+      | 'leaderboard'
+      | 'gameover'
+      | 'gameover-leaderboard',
+    modeHint?: MapMode
+  ) => {
+    if (!ghost.frames || ghost.frames.length === 0) return;
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    replayReturnTargetRef.current = returnTarget;
+
+    if (ghost.seed !== trackRef.current.seed) {
+      const nextTrack = generateTrack(ghost.seed, modeHint ?? 'seeded');
+      trackRef.current = nextTrack;
+      setTrack(nextTrack);
+      setPinnedGhostRunId(null);
+      pinnedGhostRunIdRef.current = null;
+      lastRemoteGhostsRef.current = {
+        seed: nextTrack.seed,
+        ghosts: [],
+        ownCloudPb: null,
+      };
+      lastEngineGhostSigRef.current = '';
+      const pb = resolveValidLocalPbGhost(nextTrack.seed);
+      engineRef.current?.loadTrack(nextTrack, pb ? [pb] : []);
+    }
+
+    setSubModal(null);
+    setShowPostRaceLeaderboard(false);
+    setReplayGhost(ghost);
+    setGameState('replay');
+    document.body.dataset.state = 'replay';
+    engineRef.current?.startGhostReplay(ghost);
+  };
+
+  const handleWatchLeaderboardGhost = async (
+    entry: LeaderboardEntry,
+    returnTarget: 'leaderboard' | 'gameover-leaderboard'
+  ) => {
+    setWatchingRunId(entry.id);
+    setLeaderboardError(null);
+    try {
+      const fetched = await fetchLeaderboardGhost(entry.id, {
+        includeInputs: true,
+      });
+      if (!fetched || fetched.frames.length === 0) {
+        setLeaderboardError('Ghost replay data could not be found for this run.');
+        return;
+      }
+      const tagged: GhostRecording = {
+        ...fetched,
+        id: entry.id,
+        label: entry.playerName,
+        carColor: entry.carColor,
+        timeMs: entry.timeMs,
+      };
+      startWatchingGhost(tagged, returnTarget, entry.mode);
+    } catch (err) {
+      setLeaderboardError(
+        err instanceof Error ? err.message : 'Failed to load ghost replay.'
+      );
+    } finally {
+      setWatchingRunId(null);
+    }
+  };
+
+  const handleWatchLocalRecord = (record: RaceRecord) => {
+    if (!record.ghost || record.ghost.frames.length === 0) return;
+    const tagged: GhostRecording = {
+      ...record.ghost,
+      label: profileRef.current?.displayName || 'Your Run',
+    };
+    startWatchingGhost(tagged, 'history', record.mode);
+  };
+
+  const handleRaceWatchedGhost = () => {
+    const ghost = replayGhostRef.current;
+    if (!ghost) {
+      startRace();
+      return;
+    }
+    if (!showGhostRef.current) {
+      setShowGhost(true);
+      showGhostRef.current = true;
+      engineRef.current?.setShowGhost(true);
+    }
+    if (ghost.id) {
+      setPinnedGhostRunId(ghost.id);
+      pinnedGhostRunIdRef.current = ghost.id;
+    }
+    const existingRemote =
+      lastRemoteGhostsRef.current.seed === ghost.seed
+        ? lastRemoteGhostsRef.current.ghosts
+        : [];
+    const nextRemote = ghost.id
+      ? [ghost, ...existingRemote.filter((g) => g.id !== ghost.id)]
+      : existingRemote;
+    lastRemoteGhostsRef.current = {
+      seed: ghost.seed,
+      ghosts: nextRemote,
+      ownCloudPb:
+        lastRemoteGhostsRef.current.seed === ghost.seed
+          ? lastRemoteGhostsRef.current.ownCloudPb
+          : null,
+    };
+    const combined = ghost.id
+      ? applyTrackGhosts(
+          nextRemote,
+          ghost.seed,
+          ghost.id,
+          undefined,
+          lastRemoteGhostsRef.current.ownCloudPb
+        )
+      : (() => {
+          const merged = [ghost, ...applyTrackGhosts(
+            nextRemote,
+            ghost.seed,
+            null,
+            undefined,
+            lastRemoteGhostsRef.current.ownCloudPb
+          ).filter((g) => g.timeMs !== ghost.timeMs || g.id !== undefined)];
+          setTrackGhosts(merged);
+          engineRef.current?.setGhostRecordings(merged);
+          lastEngineGhostSigRef.current = `${ghost.seed}::${getGhostListSignature(merged)}`;
+          return merged;
+        })();
+    trackGhostsRef.current = combined;
+    startRace();
+  };
+
   const handleSettingsChange = (next: GameSettings) => {
     setSettings(next);
     saveSettings(next);
@@ -1282,6 +1506,10 @@ export default function App() {
             startRace();
           }}
           onRaceGhost={handleRaceLeaderboardGhost}
+          onWatchGhost={(entry) =>
+            void handleWatchLeaderboardGhost(entry, 'leaderboard')
+          }
+          watchingRunId={watchingRunId}
           onRaceTrackGhosts={handleRaceTrackGhosts}
           onAdminDeleteRun={handleAdminDeleteRun}
           onOpenAdmin={() => setShowAdminModal(true)}
@@ -1329,6 +1557,7 @@ export default function App() {
             switchTrack(generateTrack(seed, 'seeded'));
             startRace();
           }}
+          onWatchGhost={handleWatchLocalRecord}
           onImportGhost={handleImportGhost}
           onDeleteRecord={(recordId) => {
             setRecords(deleteRaceRecordById(recordId));
@@ -1366,6 +1595,25 @@ export default function App() {
         </>
       )}
 
+      {/* Ghost Replay Spectator HUD */}
+      {gameState === 'replay' && replayGhost && replayTelemetry && (
+        <ReplayHud
+          ghost={replayGhost}
+          replay={replayTelemetry}
+          cameraMode={cameraMode}
+          speedUnit={settings.speedUnit}
+          onTogglePlay={() =>
+            engineRef.current?.setReplayPlaying(!replayTelemetry.playing)
+          }
+          onSeek={(timeMs) => engineRef.current?.seekReplay(timeMs)}
+          onRestart={() => engineRef.current?.restartReplay()}
+          onChangeSpeed={(spd) => engineRef.current?.setReplaySpeed(spd)}
+          onCycleCamera={cycleCamera}
+          onRaceGhost={handleRaceWatchedGhost}
+          onExit={exitReplay}
+        />
+      )}
+
       {/* Pause Modal */}
       {gameState === 'paused' && (
         <PauseModal
@@ -1397,6 +1645,19 @@ export default function App() {
           submissionError={submissionError}
           eloUpdate={lastEloUpdate}
           onRetry={restartRace}
+          onWatchReplay={
+            raceResult.ghost.frames.length > 0
+              ? () =>
+                  startWatchingGhost(
+                    {
+                      ...raceResult.ghost,
+                      label: profileRef.current?.displayName || 'Your Run',
+                    },
+                    'gameover',
+                    track.mode
+                  )
+              : undefined
+          }
           onGenerateAnother={() => {
             const next = generateTrack(generateRandomSeed(), 'random');
             switchTrack(next);
@@ -1404,7 +1665,9 @@ export default function App() {
           }}
           onOpenLeaderboard={() => {
             setShowPostRaceLeaderboard(true);
-            if (!user) void refreshLeaderboard();
+            if (!user && !leaderboardSynced && !leaderboardLoading) {
+              void refreshLeaderboard();
+            }
           }}
           onSignInAndPost={async () => {
             const signedUser = await signInWithGoogle();
@@ -1450,6 +1713,10 @@ export default function App() {
             startRace();
           }}
           onRaceGhost={handleRaceLeaderboardGhost}
+          onWatchGhost={(entry) =>
+            void handleWatchLeaderboardGhost(entry, 'gameover-leaderboard')
+          }
+          watchingRunId={watchingRunId}
           onRaceTrackGhosts={handleRaceTrackGhosts}
           onAdminDeleteRun={handleAdminDeleteRun}
           onOpenAdmin={() => setShowAdminModal(true)}

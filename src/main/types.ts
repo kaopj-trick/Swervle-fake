@@ -6,7 +6,12 @@ export type MapMode = 'daily' | 'random' | 'seeded';
 
 export type CameraMode = 'chase' | 'close' | 'first-person';
 
-export type GameStateMode = 'title' | 'playing' | 'paused' | 'gameover';
+export type GameStateMode =
+  | 'title'
+  | 'playing'
+  | 'paused'
+  | 'gameover'
+  | 'replay';
 
 export type CountdownPhase = 3 | 2 | 1 | 'GO' | null;
 
@@ -188,6 +193,8 @@ export interface GhostFrame {
   roll: number;
   steerAngle: number;
   frenzyMode: boolean;
+  /** Compact 5-bit input key mask (W=1, S=2, A=4, D=8, Space=16). */
+  keys?: number;
 }
 
 export interface GhostRecording {

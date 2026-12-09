@@ -245,6 +245,50 @@
         "isPublic",
         "createdAt"
       ]
+    },
+    "RaceGhostInputs": {
+      "title": "RaceGhostInputs",
+      "description": "Lazy-loaded per-frame driver input bitmasks (0..31) stored separately from ghost poses and fetched only when viewing a replay.",
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "seed": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\- ]+$"
+        },
+        "keyMasks": {
+          "type": "array",
+          "description": "Per-frame 5-bit control input bitmasks (0..31) aligned with RaceGhost.frames."
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "runId",
+        "playerUid",
+        "seed",
+        "keyMasks",
+        "isPublic",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -276,7 +320,13 @@
       "schema": {
         "$ref": "#/entities/RaceGhost"
       },
-      "description": "Public replay ghost recordings linked to leaderboard raceTimes runs (deletable by admin)."
+      "description": "Public replay ghost pose recordings linked to leaderboard raceTimes runs (deletable by admin)."
+    },
+    "/raceGhostInputs/{runId}": {
+      "schema": {
+        "$ref": "#/entities/RaceGhostInputs"
+      },
+      "description": "Lazy-loaded driver input logs fetched only when watching a run replay (deletable by admin)."
     }
   }
 }

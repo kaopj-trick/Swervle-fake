@@ -108,11 +108,19 @@ export interface RaceGhostWritePayload {
   isPublic: true;
 }
 
+export interface RaceGhostInputsWritePayload {
+  runId: string;
+  playerUid: string;
+  seed: string;
+  keyMasks: number[];
+  isPublic: true;
+}
+
 function roundNum(val: number, factor: number): number {
   return Math.round(val * factor) / factor;
 }
 
-function sanitizeGhostFrame(frame: GhostFrame): GhostFrame | null {
+export function sanitizeGhostFrame(frame: GhostFrame): GhostFrame | null {
   if (
     !Number.isFinite(frame.t) ||
     frame.t < 0 ||
@@ -127,7 +135,17 @@ function sanitizeGhostFrame(frame: GhostFrame): GhostFrame | null {
   ) {
     return null;
   }
-  return {
+  const hasKeys = frame.keys !== undefined;
+  if (
+    hasKeys &&
+    (typeof frame.keys !== 'number' ||
+      !Number.isInteger(frame.keys) ||
+      frame.keys < 0 ||
+      frame.keys > 31)
+  ) {
+    return null;
+  }
+  const clean: GhostFrame = {
     t: roundNum(frame.t, 1000),
     x: roundNum(frame.x, 100),
     y: roundNum(frame.y, 100),
@@ -138,6 +156,10 @@ function sanitizeGhostFrame(frame: GhostFrame): GhostFrame | null {
     steerAngle: roundNum(frame.steerAngle, 1000),
     frenzyMode: Boolean(frame.frenzyMode),
   };
+  if (hasKeys) {
+    clean.keys = frame.keys;
+  }
+  return clean;
 }
 
 /**
@@ -163,6 +185,41 @@ export function prepareGhostFramesForFirestore(
     sampled.push(clean[idx]);
   }
   return sampled;
+}
+
+/**
+ * Strips input bitmasks from ghost frames so raceGhosts/{runId} stores poses only,
+ * and returns a parallel keyMasks array (or null if no keys were recorded) for
+ * lazy-loaded storage in raceGhostInputs/{runId}.
+ */
+export function splitGhostFramesAndInputMasks(frames: GhostFrame[]): {
+  poseFrames: GhostFrame[];
+  keyMasks: number[] | null;
+} {
+  let hasAnyKeys = false;
+  const poseFrames: GhostFrame[] = [];
+  const masks: number[] = [];
+
+  for (const f of frames) {
+    const { keys, ...poseOnly } = f;
+    poseFrames.push(poseOnly);
+    if (
+      typeof keys === 'number' &&
+      Number.isInteger(keys) &&
+      keys >= 0 &&
+      keys <= 31
+    ) {
+      hasAnyKeys = true;
+      masks.push(keys);
+    } else {
+      masks.push(0);
+    }
+  }
+
+  return {
+    poseFrames,
+    keyMasks: hasAnyKeys ? masks : null,
+  };
 }
 
 export function validateUserProfilePayload(
@@ -295,6 +352,53 @@ export function validateRaceGhostPayload(
   }
   if (payload.isPublic !== true) {
     return 'Leaderboard ghosts must be public.';
+  }
+  return null;
+}
+
+export function validateRaceGhostInputsPayload(
+  payload: RaceGhostInputsWritePayload
+): string | null {
+  if (
+    !payload.runId ||
+    payload.runId.length > BLUEPRINT_LIMITS.UID_MAX ||
+    !BLUEPRINT_LIMITS.ID_REGEX.test(payload.runId)
+  ) {
+    return 'Invalid ghost inputs run ID.';
+  }
+  if (
+    !payload.playerUid ||
+    payload.playerUid.length > BLUEPRINT_LIMITS.UID_MAX ||
+    !BLUEPRINT_LIMITS.ID_REGEX.test(payload.playerUid)
+  ) {
+    return 'Invalid ghost inputs player ID.';
+  }
+  if (
+    !payload.seed ||
+    payload.seed.length > BLUEPRINT_LIMITS.SEED_MAX ||
+    !BLUEPRINT_LIMITS.SEED_REGEX.test(payload.seed)
+  ) {
+    return 'Invalid ghost inputs seed.';
+  }
+  if (
+    !Array.isArray(payload.keyMasks) ||
+    payload.keyMasks.length < 1 ||
+    payload.keyMasks.length > BLUEPRINT_LIMITS.GHOST_FRAMES_MAX
+  ) {
+    return 'Invalid ghost inputs length.';
+  }
+  for (const mask of payload.keyMasks) {
+    if (
+      typeof mask !== 'number' ||
+      !Number.isInteger(mask) ||
+      mask < 0 ||
+      mask > 31
+    ) {
+      return 'Invalid ghost input key mask.';
+    }
+  }
+  if (payload.isPublic !== true) {
+    return 'Leaderboard ghost inputs must be public.';
   }
   return null;
 }

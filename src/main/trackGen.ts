@@ -403,9 +403,9 @@ function buildCandidateTrack(seed: string, mode: MapMode, salt: number): TrackDa
     checkpoints.push(makeGate(c, sIdx));
   }
 
-  // Generate scattered low-poly props outside track width
+  // Generate scattered low-poly props outside track width (all discrete & indestructible)
   const props: TrackProp[] = [];
-  const propKinds: TrackProp['kind'][] =
+  const propKinds: Array<'tree' | 'rock' | 'cactus' | 'pillar'> =
     biome === 'canyon'
       ? ['cactus', 'rock', 'pillar']
       : biome === 'alpine'
@@ -649,9 +649,9 @@ export function sampleTrackAt(
   const cz = a.z + abz * segT;
   const rx = a.rx + (b.rx - a.rx) * segT;
   const rz = a.rz + (b.rz - a.rz) * segT;
-  const nx = a.nx + (b.nx - a.nx) * segT;
-  const ny = a.ny + (b.ny - a.ny) * segT;
-  const nz = a.nz + (b.nz - a.nz) * segT;
+  let nx = a.nx + (b.nx - a.nx) * segT;
+  let ny = a.ny + (b.ny - a.ny) * segT;
+  let nz = a.nz + (b.nz - a.nz) * segT;
   const halfWidth = a.halfWidth + (b.halfWidth - a.halfWidth) * segT;
 
   const lateralOffset = (x - cx) * rx + (z - cz) * rz;
@@ -666,10 +666,15 @@ export function sampleTrackAt(
   if (!onTrack) {
     // Off-road surface behaves like dirt (or ice in alpine biome outside roadbed)
     surface = track.biome === 'alpine' ? 'ice' : 'dirt';
-    const shoulderBlend = smoothstep(halfWidth, halfWidth + 18, absLat);
     const seedHash = hashSeedNum(track.seed);
-    const noiseH = fbmTerrainNoise(x, z, seedHash);
-    groundY = cy - 0.35 * shoulderBlend + noiseH * shoulderBlend * 0.85;
+    const shoulderBlend = smoothstep(halfWidth, halfWidth + 18, absLat);
+    groundY =
+      cy -
+      0.35 * shoulderBlend +
+      fbmTerrainNoise(x, z, seedHash) * shoulderBlend * 0.85;
+    nx = 0;
+    ny = 1;
+    nz = 0;
   }
 
   const hasGuardrail = a.hasGuardrail || b.hasGuardrail;

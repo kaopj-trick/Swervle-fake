@@ -225,17 +225,17 @@ export function stepVehiclePhysics(
   const rx = Math.cos(yaw);
   const rz = -Math.sin(yaw);
 
-  // Decompose current horizontal velocity in vehicle local frame
-  let vForward = vx * fx + vz * fz;
-  let vLateral = vx * rx + vz * rz;
-  const forwardSpeedBefore = vForward;
-  const backwardSpeedBefore = Math.max(0, -vForward);
-
   // Query current surface under vehicle
   const query = sampler(x, z, nearestSampleIndex);
   nearestSampleIndex = query.nearestSampleIndex;
   const surface = query.surface;
   const surf = SURFACE_PARAMS[surface];
+
+  // Decompose current horizontal velocity into vehicle local space
+  let vForward = vx * fx + vz * fz;
+  let vLateral = vx * rx + vz * rz;
+  const forwardSpeedBefore = vForward;
+  const backwardSpeedBefore = Math.max(0, -vForward);
 
   // Smooth handbrake engagement and gradual traction restoration on release
   if (input.handbrake) {
@@ -277,13 +277,15 @@ export function stepVehiclePhysics(
     }
   }
 
-  // Longitudinal acceleration & braking (tires only drive when grounded & not tipped over)
+  // Longitudinal acceleration & braking
   if (grounded && !tippedOver) {
     if (input.throttle && !input.reverse) {
       if (vForward < -0.6) {
+        // Braking from reverse
         vForward += PHYSICS_CONSTANTS.BRAKE_DECEL * surf.accelMult * dt;
         if (vForward > 0) vForward *= 0.5;
       } else {
+        // Normal forward acceleration shaped by active 7-speed gear & climb boost
         const gearTorque = GEAR_TORQUE_MULTS[gear] ?? 0.8;
         const boostExtra =
           gearBoostTimer > 0 ? PHYSICS_CONSTANTS.GEAR_BOOST_ACCEL_BONUS : 0;
@@ -313,12 +315,14 @@ export function stepVehiclePhysics(
       }
     } else if (input.reverse) {
       if (vForward > 0.6) {
+        // Braking from forward motion
         vForward -= PHYSICS_CONSTANTS.BRAKE_DECEL * surf.accelMult * dt;
         if (vForward < 0) vForward *= 0.5;
       } else if (frenzyMode) {
         // Frenzy Mode: 2x normal forward acceleration, NO backward speed cap!
         vForward -= frenzyEval.backwardAcceleration * dt;
       } else {
+        // Normal reverse capped at normal backward limit (38)
         const curBack = -vForward;
         if (curBack < frenzyEval.backwardSpeedLimit) {
           const nextBack = Math.min(
@@ -329,6 +333,7 @@ export function stepVehiclePhysics(
         }
       }
     } else {
+      // Coasting deceleration (gentle rolling drag)
       const decel =
         (PHYSICS_CONSTANTS.COAST_DECEL * 0.45 +
           Math.abs(vForward) * surf.rollingDrag) *
@@ -344,13 +349,13 @@ export function stepVehiclePhysics(
       vForward *= Math.exp(-0.65 * handbrakeBlend * dt);
     }
   } else if (grounded && tippedOver) {
-    // Roof/body sliding friction preserves momentum while scraping to a halt
+    // Sliding/scraping on roof or side slows down smoothly
     const scrapeDrag = Math.exp(-1.8 * dt);
     vForward *= scrapeDrag;
     vLateral *= scrapeDrag;
   }
 
-  // Steering & rotational yaw momentum (airborne left/right controls roll instead of yaw)
+  // Steering & rotational yaw momentum
   const horizSpeed = Math.hypot(vForward, vLateral);
   if (grounded && horizSpeed > 0.35 && !tippedOver) {
     const lowSpeedRamp = clamp(horizSpeed / 10.0, 0, 1);
@@ -379,7 +384,7 @@ export function stepVehiclePhysics(
 
   yaw += angularVelY * dt;
 
-  // Recompute basis after yaw update, then apply lateral grip & compute real lateral G-force
+  // Recompute basis after yaw update, then apply lateral grip & compute lateral G-force
   const nfx = -Math.sin(yaw);
   const nfz = -Math.cos(yaw);
   const nrx = Math.cos(yaw);
@@ -399,12 +404,12 @@ export function stepVehiclePhysics(
         surf.lateralGrip * (1.0 - 0.72 * handbrakeBlend);
       vLateral = preNewLateral * Math.exp(-effectiveLateralGrip * dt);
 
-      // Physical lateral acceleration exerted by tires at ground contact patch:
-      // combines centripetal acceleration (vForward * angularVelY) and lateral slip bite
+      // Lateral force comes from both tire grip bite and centripetal cornering load
       const gripBiteAccel = (preNewLateral - vLateral) / Math.max(dt, 1e-4);
       const centripetalAccel = vForward * angularVelY;
       lateralForceAccel = gripBiteAccel * 0.5 + centripetalAccel * 0.65;
 
+      // Slight drift scrubbing when sliding sideways without Frenzy Mode
       if (!frenzyMode && Math.abs(vLateral) > 5) {
         vForward *= Math.exp(-0.18 * (1 - handbrakeBlend * 0.3) * dt);
       }
@@ -415,19 +420,29 @@ export function stepVehiclePhysics(
     vx = vForward * nfx + vLateral * nrx;
     vz = vForward * nfz + vLateral * nrz;
   } else {
-    // Airborne: preserve horizontal momentum!
+    // Airborne: preserve horizontal momentum almost entirely (minimal air drag)
     const airDrag = frenzyMode ? 1.0 : Math.exp(-0.04 * dt);
     vx *= airDrag;
     vz *= airDrag;
   }
 
-  // Sub-step position integration for high-speed stability (Frenzy Mode 200-1000+ u/s)
+  // Sub-step horizontal movement to prevent tunneling through barrier objects at Frenzy speeds
   const stepDist = Math.hypot(vx, vz) * dt;
-  const subSteps = clamp(Math.ceil(stepDist / 2.2), 1, 16);
+  const subSteps = clamp(Math.ceil(stepDist / 1.8), 1, 20);
   const subDt = dt / subSteps;
 
   let postQuery = query;
   let landingImpactVy = 0;
+
+  // Car world-up vector in 'YXZ' Euler order (evaluated once for landing check)
+  const upX =
+    -Math.sin(roll) * Math.cos(yaw) +
+    Math.cos(roll) * Math.sin(pitch) * Math.sin(yaw);
+  const upY = Math.cos(roll) * Math.cos(pitch);
+  const upZ =
+    Math.sin(roll) * Math.sin(yaw) +
+    Math.cos(roll) * Math.sin(pitch) * Math.cos(yaw);
+
   for (let s = 0; s < subSteps; s++) {
     x += vx * subDt;
     z += vz * subDt;
@@ -437,10 +452,7 @@ export function stepVehiclePhysics(
       y += vy * subDt;
     }
 
-    postQuery = sampler(x, z, nearestSampleIndex);
-    nearestSampleIndex = postQuery.nearestSampleIndex;
-
-    // Independent 3D BarrierObject OBB collision response
+    // Independent BarrierObject OBB collision response (deflects without knocking/moving barrier)
     if (activeBarriers.length > 0) {
       const col = resolveCarBarrierCollisions(
         { x, y, z, vx, vz, frenzyMode },
@@ -451,47 +463,25 @@ export function stepVehiclePhysics(
         z = col.z;
         vx = col.vx;
         vz = col.vz;
-        postQuery = sampler(x, z, nearestSampleIndex);
-        nearestSampleIndex = postQuery.nearestSampleIndex;
       }
     }
 
-    if (grounded) {
-      if (
-        !tippedOver &&
-        postQuery.isRampLip &&
-        rampBoostCooldown <= 0 &&
-        vForward > 16
-      ) {
-        vx *= PHYSICS_CONSTANTS.RAMP_SPEED_BOOST;
-        vz *= PHYSICS_CONSTANTS.RAMP_SPEED_BOOST;
-        const boostedSpeed = Math.hypot(vx, vz);
-        vy = Math.max(vy, boostedSpeed * 0.25 + 3.8);
-        grounded = false;
-        airTime = 0;
-        rampBoostCooldown = 0.45;
-      } else {
-        const drop = y - postQuery.groundY;
-        if (drop > 0.68) {
-          grounded = false;
-          airTime = 0;
-        } else {
-          y = postQuery.groundY;
-          vy = 0;
-        }
-      }
-    } else {
-      airTime += subDt;
-      // Landing check: preserve horizontal velocity; gentle bounce if not landing on wheels!
-      if (y <= postQuery.groundY && vy <= 0) {
-        const landingUpY = Math.cos(pitch) * Math.cos(roll);
-        const landedOnWheels = landingUpY >= 0.65;
+    postQuery = sampler(x, z, nearestSampleIndex);
+    nearestSampleIndex = postQuery.nearestSampleIndex;
+
+    if (!grounded) {
+      if (y <= postQuery.groundY) {
+        // Compute alignment of car's roof-up axis with ground normal on touchdown
+        const landingDot =
+          upX * postQuery.nx + upY * postQuery.ny + upZ * postQuery.nz;
+        const landedOnWheels = landingDot >= 0.5;
         const impactSpeed = -vy;
 
         if (
           !landedOnWheels &&
           impactSpeed > PHYSICS_CONSTANTS.OFF_WHEEL_BOUNCE_MIN_IMPACT
         ) {
+          // Gentle, non-aggressive chassis bounce off the ground when landing not on wheels
           y = postQuery.groundY + 0.02;
           vy = Math.min(
             PHYSICS_CONSTANTS.OFF_WHEEL_BOUNCE_MAX_VY,
@@ -499,6 +489,7 @@ export function stepVehiclePhysics(
           );
           grounded = false;
           airTime = 0;
+
           const hLen = Math.hypot(vx, vz);
           const bounceSpeedAdd = Math.min(5.5, 2.0 + impactSpeed * 0.14);
           if (hLen > 0.5) {
@@ -512,20 +503,44 @@ export function stepVehiclePhysics(
           angularVelZ *= 0.8;
           tippedOver = true;
         } else {
+          // Landed on wheels (or settled softly): stick cleanly with horizontal momentum preserved
           y = postQuery.groundY;
+          landingImpactVy = Math.max(landingImpactVy, impactSpeed);
+          vy = 0;
           grounded = true;
           airTime = 0;
-          vy = 0;
-          landingImpactVy = Math.max(landingImpactVy, impactSpeed);
           if (!landedOnWheels) {
             tippedOver = true;
           }
         }
+      } else {
+        airTime += subDt;
+      }
+    } else {
+      if (
+        !tippedOver &&
+        postQuery.isRampLip &&
+        rampBoostCooldown <= 0 &&
+        vForward > 16
+      ) {
+        vx *= PHYSICS_CONSTANTS.RAMP_SPEED_BOOST;
+        vz *= PHYSICS_CONSTANTS.RAMP_SPEED_BOOST;
+        const boostedSpeed = Math.hypot(vx, vz);
+        vy = Math.max(vy, boostedSpeed * 0.25 + 3.8);
+        grounded = false;
+        airTime = 0;
+        rampBoostCooldown = 0.45;
+      } else if (postQuery.groundY < y - 0.55) {
+        grounded = false;
+        airTime += subDt;
+      } else {
+        y = postQuery.groundY;
+        vy = 0;
       }
     }
   }
 
-  // Compute updated telemetry
+  // Recompute updated forward/backward/lateral speeds and longitudinal accel
   const finalForwardSpeed = vx * nfx + vz * nfz;
   const finalBackwardSpeed = Math.max(0, -finalForwardSpeed);
   const finalLateralSpeed = vx * nrx + vz * nrz;
@@ -552,11 +567,15 @@ export function stepVehiclePhysics(
     angularVelZ *= Math.exp(-PHYSICS_CONSTANTS.AIR_ROLL_DAMPING * dt);
     roll = normalizeAngle(roll + angularVelZ * dt);
   } else if (tippedOver) {
-    // Let the car roll freely with its angular momentum, light ground friction, and optional A/D & W/S control
+    // Tipped over on ground: free angular momentum with player A/D roll-over & W/S pitch recovery
     const recoverRollInput = (input.left ? 1 : 0) - (input.right ? 1 : 0);
     const recoverPitchInput = (input.reverse ? 1 : 0) - (input.throttle ? 1 : 0);
     const forwardSlope = -(postQuery.nx * nfx + postQuery.nz * nfz);
-    const slopePitch = Math.asin(clamp(forwardSlope, -0.6, 0.6));
+    const slopePitch = clamp(
+      Math.asin(clamp(forwardSlope, -0.95, 0.95)),
+      -0.65,
+      0.65
+    );
 
     angularVelZ +=
       recoverRollInput * PHYSICS_CONSTANTS.TIP_RECOVERY_ROLL_TORQUE * dt;
@@ -571,9 +590,18 @@ export function stepVehiclePhysics(
     angularVelX *= Math.exp(-pitchFriction * dt);
     pitch = normalizeAngle(pitch + angularVelX * dt);
 
-    // Resume normal wheel control cleanly as soon as tires catch the ground
-    const upY = Math.cos(pitch) * Math.cos(roll);
-    if (upY > 0.58) {
+    // Recompute car up-vector dot ground normal to detect when wheels touch back down
+    const curUpX =
+      -Math.sin(roll) * Math.cos(yaw) +
+      Math.cos(roll) * Math.sin(pitch) * Math.sin(yaw);
+    const curUpY = Math.cos(roll) * Math.cos(pitch);
+    const curUpZ =
+      Math.sin(roll) * Math.sin(yaw) +
+      Math.cos(roll) * Math.sin(pitch) * Math.cos(yaw);
+    const upDotGround =
+      curUpX * postQuery.nx + curUpY * postQuery.ny + curUpZ * postQuery.nz;
+
+    if (upDotGround > 0.58) {
       if (Math.cos(pitch) < 0 && Math.cos(roll) < 0) {
         yaw = normalizeAngle(yaw + Math.PI);
         pitch = slopePitch;
@@ -582,17 +610,24 @@ export function stepVehiclePhysics(
       tippedOver = false;
     }
   } else {
-    // Grounded upright: Unlocked pitch & roll suspension evolves freely via momentum,
-    // longitudinal/lateral weight transfer, landing compression, and road wobble (no flat lock!)
+    // Grounded upright: Unlocked pitch & roll suspension with wobbly springs
     const forwardSlope = -(postQuery.nx * nfx + postQuery.nz * nfz);
-    const targetPitch = Math.asin(clamp(forwardSlope, -0.6, 0.6));
+    const targetPitch = clamp(
+      Math.asin(clamp(forwardSlope, -0.95, 0.95)),
+      -0.65,
+      0.65
+    );
     const relPitch = normalizeAngle(pitch - targetPitch);
 
     const sideSlope = postQuery.nx * nrx + postQuery.nz * nrz;
-    const terrainBankRoll = Math.asin(clamp(-sideSlope, -0.45, 0.45));
+    const terrainBankRoll = clamp(
+      Math.asin(clamp(-sideSlope, -0.7, 0.7)),
+      -0.35,
+      0.35
+    );
     const relRoll = normalizeAngle(roll - terrainBankRoll);
 
-    // Subtle suspension/tire compliance wobble while rolling over terrain/pavement
+    // Physical road-surface & tire wobble (never locks flat!)
     const speedFactor = clamp(horizSpeed / 35, 0, 1.4);
     const roughness = surface === 'dirt' ? 1.55 : surface === 'ice' ? 0.95 : 0.72;
     const roadPitchWobble =
@@ -604,14 +639,14 @@ export function stepVehiclePhysics(
         ? Math.sin(wheelSpin * 0.72 + z * 0.23) * 0.42 * speedFactor * roughness
         : 0;
 
-    // Suspension compression impulse when landing onto wheels
+    // Suspension bounce impulse on touchdown
     if (landingImpactVy > 1.5) {
       angularVelX -= clamp(landingImpactVy * 0.13, 0, 2.8);
       angularVelZ +=
         Math.sin(x * 1.1 + z * 0.9) * clamp(landingImpactVy * 0.08, 0, 1.8);
     }
 
-    // Weight transfer in pitch: throttle squats rear (+pitch), braking/reversing dives nose (-pitch)
+    // Pitch dynamics: squat (+pitch) on accel, nose-dive (-pitch) on brake, tip if extreme
     const pitchTransferTorque =
       longitudinalAccel * PHYSICS_CONSTANTS.CG_PITCH_GAIN;
     let pitchStabilityTorque: number;
@@ -633,18 +668,16 @@ export function stepVehiclePhysics(
     angularVelX += pitchAccel * dt;
     pitch = normalizeAngle(pitch + angularVelX * dt);
 
-    // Overturning torque from lateral tire force acting at center-of-mass height
+    // Roll dynamics: cornering lateral G-force overturn torque vs suspension spring
     const overturnTorque =
       -lateralForceAccel *
       PHYSICS_CONSTANTS.CG_ROLL_GAIN *
       (1.0 - 0.32 * handbrakeBlend);
 
-    // Restoring suspension torque while within balance point; gravity tip-over torque beyond balance point
     let stabilityTorque: number;
     if (Math.abs(relRoll) < PHYSICS_CONSTANTS.ROLL_TIP_ANGLE) {
       stabilityTorque = -PHYSICS_CONSTANTS.SUSPENSION_STIFFNESS * relRoll;
     } else {
-      // Past balance point: gravity pulls the car over onto its side!
       stabilityTorque =
         Math.sign(relRoll) *
         PHYSICS_CONSTANTS.GRAVITY_TIP_TORQUE *
@@ -660,10 +693,20 @@ export function stepVehiclePhysics(
     angularVelZ += rollAccel * dt;
     roll = normalizeAngle(roll + angularVelZ * dt);
 
+    const curUpX =
+      -Math.sin(roll) * Math.cos(yaw) +
+      Math.cos(roll) * Math.sin(pitch) * Math.sin(yaw);
+    const curUpY = Math.cos(roll) * Math.cos(pitch);
+    const curUpZ =
+      Math.sin(roll) * Math.sin(yaw) +
+      Math.cos(roll) * Math.sin(pitch) * Math.cos(yaw);
+    const upDotGround =
+      curUpX * postQuery.nx + curUpY * postQuery.ny + curUpZ * postQuery.nz;
+
     if (
-      Math.abs(roll) >= PHYSICS_CONSTANTS.ROLL_TIPPED_THRESHOLD ||
-      Math.abs(pitch) >= PHYSICS_CONSTANTS.PITCH_TIPPED_THRESHOLD ||
-      Math.cos(pitch) * Math.cos(roll) < 0.42
+      Math.abs(relRoll) >= PHYSICS_CONSTANTS.ROLL_TIPPED_THRESHOLD ||
+      Math.abs(relPitch) >= PHYSICS_CONSTANTS.PITCH_TIPPED_THRESHOLD ||
+      upDotGround < 0.42
     ) {
       tippedOver = true;
     }

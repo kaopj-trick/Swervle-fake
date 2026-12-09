@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   Download,
+  Eye,
   Home,
   LogIn,
   RotateCcw,
@@ -24,6 +25,7 @@ interface ResultsModalProps {
   submissionError: string | null;
   eloUpdate: EloUpdateResult | null;
   onRetry: () => void;
+  onWatchReplay?: () => void;
   onGenerateAnother: () => void;
   onOpenLeaderboard: () => void;
   onSignInAndPost: () => Promise<void>;
@@ -39,6 +41,7 @@ export function ResultsModal({
   submissionError,
   eloUpdate,
   onRetry,
+  onWatchReplay,
   onGenerateAnother,
   onOpenLeaderboard,
   onSignInAndPost,
@@ -214,15 +217,29 @@ export function ResultsModal({
 
         {/* Primary Actions */}
         <div className="flex flex-col gap-2.5">
-          <button
-            type="button"
-            data-start="true"
-            onClick={onRetry}
-            className="flex items-center justify-center gap-2 w-full py-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-base transition-colors"
-          >
-            <RotateCcw className="w-4 h-4" aria-hidden="true" />
-            <span>Retry Track</span>
-          </button>
+          <div className={onWatchReplay ? 'grid grid-cols-2 gap-2' : ''}>
+            <button
+              type="button"
+              data-start="true"
+              onClick={onRetry}
+              className="flex items-center justify-center gap-2 w-full py-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-base transition-colors"
+            >
+              <RotateCcw className="w-4 h-4" aria-hidden="true" />
+              <span>Retry Track</span>
+            </button>
+
+            {onWatchReplay && (
+              <button
+                type="button"
+                data-testid="results-watch-replay"
+                onClick={onWatchReplay}
+                className="flex items-center justify-center gap-2 w-full py-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 font-display font-bold text-sm transition-colors"
+              >
+                <Eye className="w-4 h-4 text-sky-400" aria-hidden="true" />
+                <span>Watch Replay</span>
+              </button>
+            )}
+          </div>
 
           <button
             type="button"

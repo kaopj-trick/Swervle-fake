@@ -22,9 +22,11 @@ import {
   createRaceSession,
   recoverToCheckpoint,
   sampleGhostAtTime,
+  sampleGhostReplay,
   stepCountdown,
   updateRaceSession,
   type CountdownState,
+  type GhostReplaySample,
   type RaceSessionState,
 } from './raceSession';
 import { sampleTrackAt } from './trackGen';
@@ -62,6 +64,22 @@ export interface HudTelemetry {
   countdown: CountdownPhase;
 }
 
+export interface ReplayTelemetry {
+  currentTimeMs: number;
+  durationMs: number;
+  playing: boolean;
+  speedMultiplier: number;
+  speed: number;
+  backwardSpeed: number;
+  forwardSpeed: number;
+  frenzyMode: boolean;
+  drifting: boolean;
+  input: ControlInput;
+  inputSource: 'recorded' | 'inferred';
+  progress: number;
+  surface: SurfaceType;
+}
+
 export interface RaceFinishPayload {
   timeMs: number;
   usedFrenzy: boolean;
@@ -72,6 +90,7 @@ export interface RaceFinishPayload {
 
 export interface SceneEngineCallbacks {
   onHudUpdate: (hud: HudTelemetry) => void;
+  onReplayUpdate?: (replay: ReplayTelemetry) => void;
   onRaceFinish: (payload: RaceFinishPayload) => void;
   onCheckpointPass?: (index: number) => void;
   onContextLost?: (lost: boolean) => void;
@@ -128,6 +147,7 @@ export class SceneEngine {
   private builtTrack: BuiltTrackScene | null = null;
   private builtBarriers: BuiltBarriersScene | null = null;
   private carRig: CarVisualRig;
+  private replayRig: CarVisualRig;
   private ghostSlots: {
     recording: GhostRecording;
     rig: ReturnType<typeof buildGhostCar>;
@@ -141,6 +161,18 @@ export class SceneEngine {
   private cameraMode: CameraMode = 'chase';
   private showGhost = true;
   private garageConfig: GarageConfig;
+
+  private replayGhost: GhostRecording | null = null;
+  private replayTimeSec = 0;
+  private replayDurationSec = 0;
+  private replayPlaying = false;
+  private replaySpeed = 1;
+  private replayWheelSpin = 0;
+  private replayVisualLift = 0;
+  private replayLastSample: GhostReplaySample | null = null;
+  private replaySurface: SurfaceType = 'asphalt';
+  private replayProgress = 0;
+  private replayHudTimer = 0;
 
   private keysHeld = new Set<string>();
   private touchInput: ControlInput = {
@@ -253,9 +285,17 @@ export class SceneEngine {
     rimLight.position.set(-50, 30, -60);
     this.scene.add(rimLight);
 
-    // Car
+    // Car + dedicated Replay Spectator Car
     this.carRig = buildPlayerCar(garage);
     this.scene.add(this.carRig.root);
+    this.replayRig = buildPlayerCar({
+      bodyColor: '#06B6D4',
+      accentColor: '#F8FAFC',
+      rimColor: '#CBD5E1',
+      spoiler: 'gt',
+    });
+    this.replayRig.root.visible = false;
+    this.scene.add(this.replayRig.root);
 
     // Pooled drift / Frenzy particle InstancedMesh
     const pGeo = new THREE.DodecahedronGeometry(0.35, 0);
@@ -454,6 +494,8 @@ export class SceneEngine {
 
   setGameMode(mode: GameStateMode): void {
     this.gameMode = mode;
+    this.carRig.root.visible = mode !== 'replay';
+    this.replayRig.root.visible = mode === 'replay';
     if (mode !== 'playing') {
       this.keysHeld.clear();
       this.touchInput = {
@@ -466,6 +508,9 @@ export class SceneEngine {
       this.sound.updateContinuous(false, 0, false, false, false);
     } else {
       this.camInitialized = false;
+    }
+    if (mode !== 'replay') {
+      this.replayPlaying = false;
     }
   }
 
@@ -480,6 +525,8 @@ export class SceneEngine {
     this.camReverseBlend = 0;
     this.camInitialized = false;
     this.visualLift = 0;
+    this.carRig.root.visible = this.gameMode !== 'replay';
+    this.replayRig.root.visible = this.gameMode === 'replay';
 
     // Reset checkpoint beacons to amber
     if (this.builtTrack) {
@@ -496,6 +543,105 @@ export class SceneEngine {
 
     this.syncCarVisuals(0);
     this.emitHud();
+  }
+
+  startGhostReplay(ghost: GhostRecording): void {
+    this.replayGhost = ghost;
+    const frames = ghost.frames;
+    const lastFrameT = frames.length > 0 ? frames[frames.length - 1].t : 0;
+    const durationSec = Math.max(
+      0.05,
+      lastFrameT > 0 ? lastFrameT : ghost.timeMs / 1000
+    );
+
+    this.replayTimeSec = 0;
+    this.replayDurationSec = durationSec;
+    this.replayPlaying = true;
+    this.replaySpeed = 1;
+    this.replayWheelSpin = 0;
+    this.replayVisualLift = 0;
+    this.replayHudTimer = 0;
+    this.camReverseBlend = 0;
+    this.camInitialized = false;
+
+    applyGarageToRig(this.replayRig, {
+      bodyColor: ghost.carColor || '#06B6D4',
+      accentColor: '#F8FAFC',
+      rimColor: '#CBD5E1',
+      spoiler: 'gt',
+    });
+
+    this.barriers = cloneBarriers(this.track.barriers);
+    this.builtBarriers?.sync(this.barriers);
+    for (const p of this.particles) {
+      p.active = false;
+    }
+    for (const slot of this.ghostSlots) {
+      slot.rig.group.visible = false;
+    }
+    if (this.builtTrack) {
+      for (const mat of this.builtTrack.checkpointBeacons) {
+        mat.color.setHex(0xf59e0b);
+        mat.emissive.setHex(0xf59e0b);
+      }
+    }
+
+    this.setGameMode('replay');
+    this.syncReplayVisuals(0);
+    this.updateCamera(0);
+    this.emitReplayHud();
+  }
+
+  setReplayPlaying(playing: boolean): void {
+    if (!this.replayGhost) return;
+    if (playing && this.replayTimeSec >= this.replayDurationSec - 0.01) {
+      this.replayTimeSec = 0;
+      this.replayWheelSpin = 0;
+    }
+    this.replayPlaying = playing;
+    this.emitReplayHud();
+  }
+
+  seekReplay(timeMs: number): void {
+    if (!this.replayGhost) return;
+    this.replayTimeSec = Math.max(
+      0,
+      Math.min(this.replayDurationSec, timeMs / 1000)
+    );
+    for (const p of this.particles) {
+      p.active = false;
+    }
+    this.syncReplayVisuals(0);
+    this.updateCamera(0);
+    this.emitReplayHud();
+  }
+
+  setReplaySpeed(speed: number): void {
+    this.replaySpeed = Math.max(0.25, Math.min(4, speed));
+    this.emitReplayHud();
+  }
+
+  restartReplay(): void {
+    if (!this.replayGhost) return;
+    this.replayTimeSec = 0;
+    this.replayPlaying = true;
+    this.replayWheelSpin = 0;
+    this.camReverseBlend = 0;
+    this.camInitialized = false;
+    for (const p of this.particles) {
+      p.active = false;
+    }
+    this.syncReplayVisuals(0);
+    this.updateCamera(0);
+    this.emitReplayHud();
+  }
+
+  stopReplay(): void {
+    this.replayGhost = null;
+    this.replayPlaying = false;
+    this.replayLastSample = null;
+    this.replayRig.root.visible = false;
+    this.carRig.root.visible = true;
   }
 
   recoverCheckpoint(): void {
@@ -611,12 +757,14 @@ export class SceneEngine {
       _dummy.scale.setScalar(Math.max(0.01, s));
       _dummy.updateMatrix();
       this.particleMesh.setMatrixAt(i, _dummy.matrix);
+      const activeSurface =
+        this.gameMode === 'replay' ? this.replaySurface : this.vehicle.surface;
       _color.setHex(
         p.isFrenzy
           ? 0x06b6d4
-          : this.vehicle.surface === 'dirt'
+          : activeSurface === 'dirt'
             ? 0xd97706
-            : this.vehicle.surface === 'ice'
+            : activeSurface === 'ice'
               ? 0xe0f2fe
               : 0xcbd5e1
       );
@@ -740,8 +888,145 @@ export class SceneEngine {
     }
   }
 
+  private syncReplayVisuals(dt: number): void {
+    const sample = sampleGhostReplay(this.replayGhost, this.replayTimeSec);
+    this.replayLastSample = sample;
+    if (!sample) {
+      this.replayRig.root.visible = false;
+      return;
+    }
+
+    const f = sample.frame;
+    const trackSample = sampleTrackAt(this.track, f.x, f.z);
+    this.replaySurface = trackSample.surface;
+    this.replayProgress = trackSample.nearestProgress;
+
+    const groundedApprox = f.y <= trackSample.groundY + 0.55;
+    let targetLift = 0;
+    if (groundedApprox) {
+      const cosP = Math.cos(f.pitch);
+      const sinP = Math.sin(f.pitch);
+      const cosR = Math.cos(f.roll);
+      const sinR = Math.sin(f.roll);
+      const a = sinR * cosP;
+      const b = cosR * cosP;
+      const c = -sinP;
+      const lowestLocalY =
+        -1.02 * Math.abs(a) + (b < 0 ? 1.35 * b : 0) - 1.95 * Math.abs(c);
+      targetLift = Math.max(0, -lowestLocalY);
+    }
+    this.replayVisualLift =
+      dt > 0
+        ? this.replayVisualLift +
+          (targetLift - this.replayVisualLift) * Math.min(1, dt * 18)
+        : targetLift;
+
+    this.replayRig.root.visible = true;
+    this.replayRig.root.position.set(f.x, f.y + this.replayVisualLift, f.z);
+    this.replayRig.root.rotation.order = 'YXZ';
+    this.replayRig.root.rotation.set(f.pitch, f.yaw, f.roll);
+
+    if (dt > 0 && this.replayPlaying) {
+      this.replayWheelSpin -= (sample.forwardSpeed * dt * this.replaySpeed) / 0.36;
+    }
+
+    this.replayRig.wheels.flPivot.rotation.y = f.steerAngle;
+    this.replayRig.wheels.frPivot.rotation.y = f.steerAngle;
+    this.replayRig.wheels.flSpin.rotation.x = this.replayWheelSpin;
+    this.replayRig.wheels.frSpin.rotation.x = this.replayWheelSpin;
+    this.replayRig.wheels.rlSpin.rotation.x = this.replayWheelSpin;
+    this.replayRig.wheels.rrSpin.rotation.x = this.replayWheelSpin;
+    this.replayRig.shadowMesh.visible = groundedApprox;
+
+    if (f.frenzyMode) {
+      this.replayRig.frenzyGlowMat.emissiveIntensity = 2.6;
+      this.replayRig.tailLightMat.emissive.setHex(0x06b6d4);
+      this.replayRig.tailLightMat.emissiveIntensity = 2.2;
+    } else {
+      this.replayRig.frenzyGlowMat.emissiveIntensity = 0.0;
+      this.replayRig.tailLightMat.emissive.setHex(0xef4444);
+      this.replayRig.tailLightMat.emissiveIntensity = sample.input.reverse
+        ? 2.2
+        : 0.9;
+    }
+
+    if (dt > 0 && this.replayPlaying) {
+      const fx = -Math.sin(f.yaw);
+      const fz = -Math.cos(f.yaw);
+      if (f.frenzyMode) {
+        this.spawnParticle(
+          f.x - fx * 1.9 + (Math.random() - 0.5) * 1.0,
+          f.y + 0.35,
+          f.z - fz * 1.9 + (Math.random() - 0.5) * 1.0,
+          (Math.random() - 0.5) * 2,
+          1.2 + Math.random() * 1.5,
+          (Math.random() - 0.5) * 2,
+          true
+        );
+      } else if (sample.drifting && groundedApprox) {
+        this.spawnParticle(
+          f.x - fx * 1.3 + (Math.random() - 0.5) * 1.5,
+          f.y + 0.2,
+          f.z - fz * 1.3 + (Math.random() - 0.5) * 1.5,
+          (Math.random() - 0.5) * 1.5,
+          0.9 + Math.random() * 1.1,
+          (Math.random() - 0.5) * 1.5,
+          false
+        );
+      }
+    }
+
+    this.sunLight.position.set(f.x + 42, f.y + 78, f.z + 32);
+    this.sunTarget.position.set(f.x, f.y, f.z);
+    this.sunTarget.updateMatrixWorld();
+
+    for (const slot of this.ghostSlots) {
+      slot.rig.group.visible = false;
+    }
+  }
+
+  private emitReplayHud(): void {
+    if (!this.callbacks.onReplayUpdate) return;
+    const sample =
+      this.replayLastSample ??
+      sampleGhostReplay(this.replayGhost, this.replayTimeSec);
+    this.callbacks.onReplayUpdate({
+      currentTimeMs: Math.round(this.replayTimeSec * 1000),
+      durationMs: Math.round(this.replayDurationSec * 1000),
+      playing: this.replayPlaying,
+      speedMultiplier: this.replaySpeed,
+      speed: sample?.speed ?? 0,
+      backwardSpeed: sample?.backwardSpeed ?? 0,
+      forwardSpeed: sample?.forwardSpeed ?? 0,
+      frenzyMode: sample?.frame.frenzyMode ?? false,
+      drifting: sample?.drifting ?? false,
+      input: sample?.input ?? {
+        throttle: false,
+        reverse: false,
+        left: false,
+        right: false,
+        handbrake: false,
+      },
+      inputSource: sample?.inputSource ?? 'inferred',
+      progress: this.replayProgress,
+      surface: this.replaySurface,
+    });
+  }
+
   private updateCamera(dt: number): void {
-    const v = this.vehicle;
+    const isReplay = this.gameMode === 'replay' && this.replayLastSample !== null;
+    const v = isReplay
+      ? {
+          x: this.replayLastSample!.frame.x,
+          y: this.replayLastSample!.frame.y,
+          z: this.replayLastSample!.frame.z,
+          yaw: this.replayLastSample!.frame.yaw,
+          pitch: this.replayLastSample!.frame.pitch,
+          totalSpeed: this.replayLastSample!.speed,
+          backwardSpeed: this.replayLastSample!.backwardSpeed,
+          forwardSpeed: this.replayLastSample!.forwardSpeed,
+        }
+      : this.vehicle;
 
     if (this.gameMode === 'title') {
       // Smooth world camera tour framing the car and opening track vista
@@ -955,7 +1240,8 @@ export class SceneEngine {
           this.track,
           prevVehicle,
           this.vehicle,
-          PHYSICS_CONSTANTS.FIXED_DT
+          PHYSICS_CONSTANTS.FIXED_DT,
+          input
         );
 
         if (res.checkpointPassed !== null) {
@@ -1007,6 +1293,30 @@ export class SceneEngine {
           this.emitHud();
         }
       }
+    } else if (this.gameMode === 'replay' && this.replayGhost) {
+      let stoppedAtEnd = false;
+      if (this.replayPlaying) {
+        this.replayTimeSec += dt * this.replaySpeed;
+        if (this.replayTimeSec >= this.replayDurationSec) {
+          this.replayTimeSec = this.replayDurationSec;
+          this.replayPlaying = false;
+          stoppedAtEnd = true;
+        }
+      }
+
+      this.updateParticles(dt);
+      this.syncReplayVisuals(dt);
+      this.updateCamera(dt);
+
+      this.replayHudTimer += dt;
+      if (this.replayHudTimer >= 0.033 || stoppedAtEnd) {
+        this.replayHudTimer = 0;
+        this.emitReplayHud();
+      }
+
+      this.renderer.render(this.scene, this.camera);
+      this.scheduleNextTick();
+      return;
     }
 
     this.updateParticles(dt);
@@ -1075,6 +1385,7 @@ export class SceneEngine {
     this.builtTrack?.dispose();
     this.builtBarriers?.dispose();
     this.carRig.dispose();
+    this.replayRig.dispose();
     for (const slot of this.ghostSlots) {
       slot.rig.dispose();
     }

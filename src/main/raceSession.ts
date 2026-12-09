@@ -1,12 +1,42 @@
 import { createInitialVehicleState } from './physics';
 import type {
   CheckpointGate,
+  ControlInput,
   CountdownPhase,
   GhostFrame,
   GhostRecording,
   TrackData,
   VehicleState,
 } from './types';
+
+export const GHOST_KEY_BITS = {
+  THROTTLE: 1 << 0,
+  REVERSE: 1 << 1,
+  LEFT: 1 << 2,
+  RIGHT: 1 << 3,
+  HANDBRAKE: 1 << 4,
+} as const;
+
+export function encodeControlInput(input: ControlInput): number {
+  let mask = 0;
+  if (input.throttle) mask |= GHOST_KEY_BITS.THROTTLE;
+  if (input.reverse) mask |= GHOST_KEY_BITS.REVERSE;
+  if (input.left) mask |= GHOST_KEY_BITS.LEFT;
+  if (input.right) mask |= GHOST_KEY_BITS.RIGHT;
+  if (input.handbrake) mask |= GHOST_KEY_BITS.HANDBRAKE;
+  return mask;
+}
+
+export function decodeControlInput(mask: number): ControlInput {
+  const safe = Number.isInteger(mask) ? mask & 31 : 0;
+  return {
+    throttle: (safe & GHOST_KEY_BITS.THROTTLE) !== 0,
+    reverse: (safe & GHOST_KEY_BITS.REVERSE) !== 0,
+    left: (safe & GHOST_KEY_BITS.LEFT) !== 0,
+    right: (safe & GHOST_KEY_BITS.RIGHT) !== 0,
+    handbrake: (safe & GHOST_KEY_BITS.HANDBRAKE) !== 0,
+  };
+}
 
 export const COUNTDOWN_CONSTANTS = {
   STEP_MS: 800,
@@ -167,7 +197,8 @@ export function updateRaceSession(
   track: TrackData,
   prevVehicle: VehicleState,
   curVehicle: VehicleState,
-  dt: number
+  dt: number,
+  input?: ControlInput
 ): SessionStepResult {
   if (session.status !== 'racing') {
     return { checkpointPassed: null, finished: false };
@@ -182,11 +213,13 @@ export function updateRaceSession(
     session.maxBackwardSpeed = curVehicle.backwardSpeed;
   }
 
+  const encodedKeys = input ? encodeControlInput(input) : undefined;
+
   // Record ghost frame at 20 Hz
   const tSec = session.elapsedMs / 1000;
   if (tSec - session.lastGhostSampleTime >= 0.05) {
     session.lastGhostSampleTime = tSec;
-    session.recordedFrames.push({
+    const frame: GhostFrame = {
       t: tSec,
       x: curVehicle.x,
       y: curVehicle.y,
@@ -196,7 +229,11 @@ export function updateRaceSession(
       roll: curVehicle.roll,
       steerAngle: curVehicle.steerAngle,
       frenzyMode: curVehicle.frenzyMode,
-    });
+    };
+    if (encodedKeys !== undefined) {
+      frame.keys = encodedKeys;
+    }
+    session.recordedFrames.push(frame);
   }
 
   let checkpointPassed: number | null = null;
@@ -234,7 +271,7 @@ export function updateRaceSession(
     ) {
       session.status = 'finished';
       // Push exact final frame
-      session.recordedFrames.push({
+      const finalFrame: GhostFrame = {
         t: tSec,
         x: curVehicle.x,
         y: curVehicle.y,
@@ -244,7 +281,11 @@ export function updateRaceSession(
         roll: curVehicle.roll,
         steerAngle: curVehicle.steerAngle,
         frenzyMode: curVehicle.frenzyMode,
-      });
+      };
+      if (encodedKeys !== undefined) {
+        finalFrame.keys = encodedKeys;
+      }
+      session.recordedFrames.push(finalFrame);
       return { checkpointPassed, finished: true };
     }
   }
@@ -306,6 +347,80 @@ function lerpAngle(a: number, b: number, t: number): number {
   return a + diff * t;
 }
 
+export interface GhostReplaySample {
+  frame: GhostFrame;
+  speed: number;
+  forwardSpeed: number;
+  backwardSpeed: number;
+  lateralSpeed: number;
+  drifting: boolean;
+  input: ControlInput;
+  inputSource: 'recorded' | 'inferred';
+}
+
+function inferGhostInputFromKinematics(
+  fPrev: GhostFrame | null,
+  f0: GhostFrame,
+  f1: GhostFrame,
+  forwardSpeed: number,
+  lateralSpeed: number
+): ControlInput {
+  const left = f0.steerAngle < -0.08;
+  const right = f0.steerAngle > 0.08;
+
+  let throttle = false;
+  let reverse = false;
+
+  if (f0.frenzyMode || f1.frenzyMode) {
+    reverse = true;
+  } else if (forwardSpeed < -0.6) {
+    reverse = true;
+  } else if (forwardSpeed > 0.4) {
+    let forwardAccel = 0;
+    if (fPrev && f0.t > fPrev.t) {
+      const dtPrev = Math.max(0.01, f0.t - fPrev.t);
+      const prevVx = (f0.x - fPrev.x) / dtPrev;
+      const prevVz = (f0.z - fPrev.z) / dtPrev;
+      const prevFx = -Math.sin(fPrev.yaw);
+      const prevFz = -Math.cos(fPrev.yaw);
+      const prevFwd = prevVx * prevFx + prevVz * prevFz;
+      const dtAvg = Math.max(0.02, 0.5 * (f1.t - fPrev.t));
+      forwardAccel = (forwardSpeed - prevFwd) / dtAvg;
+    } else {
+      forwardAccel = forwardSpeed > 1 ? 5 : 0;
+    }
+
+    if (forwardAccel < -18) {
+      reverse = true;
+    } else if (forwardAccel > -2.5 || forwardSpeed >= 80) {
+      throttle = true;
+    }
+  } else if (f1.t > f0.t) {
+    // At very start: check if accelerating forward or reverse in next interval
+    const dtNext = Math.max(0.01, f1.t - f0.t);
+    const vx = (f1.x - f0.x) / dtNext;
+    const vz = (f1.z - f0.z) / dtNext;
+    const fx = -Math.sin(f0.yaw);
+    const fz = -Math.cos(f0.yaw);
+    const nextFwd = vx * fx + vz * fz;
+    if (nextFwd > 0.35) throttle = true;
+    else if (nextFwd < -0.35) reverse = true;
+  }
+
+  const handbrake =
+    !f0.frenzyMode &&
+    Math.abs(lateralSpeed) > 6.5 &&
+    Math.abs(f0.steerAngle) > 0.1;
+
+  return {
+    throttle,
+    reverse,
+    left,
+    right,
+    handbrake,
+  };
+}
+
 /**
  * Interpolates ghost pose at race elapsed time tSec.
  */
@@ -313,27 +428,51 @@ export function sampleGhostAtTime(
   ghost: GhostRecording | null | undefined,
   tSec: number
 ): GhostFrame | null {
+  return sampleGhostReplay(ghost, tSec)?.frame ?? null;
+}
+
+/**
+ * Samples full ghost pose, derived speed/drift kinematics, and active input keys
+ * (exact recorded key mask if present, or kinematic inference fallback for legacy ghosts).
+ */
+export function sampleGhostReplay(
+  ghost: GhostRecording | null | undefined,
+  tSec: number
+): GhostReplaySample | null {
   if (!ghost || ghost.frames.length === 0) return null;
   const frames = ghost.frames;
-  if (tSec <= frames[0].t) return frames[0];
-  if (tSec >= frames[frames.length - 1].t) return frames[frames.length - 1];
+  const n = frames.length;
 
-  // Binary search for bracketing frames
   let lo = 0;
-  let hi = frames.length - 1;
-  while (lo + 1 < hi) {
-    const mid = (lo + hi) >> 1;
-    if (frames[mid].t <= tSec) lo = mid;
-    else hi = mid;
+  let hi = 0;
+  let alpha = 0;
+
+  if (tSec <= frames[0].t || n === 1) {
+    lo = 0;
+    hi = Math.min(1, n - 1);
+    alpha = 0;
+  } else if (tSec >= frames[n - 1].t) {
+    lo = Math.max(0, n - 2);
+    hi = n - 1;
+    alpha = 1;
+  } else {
+    lo = 0;
+    hi = n - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (frames[mid].t <= tSec) lo = mid;
+      else hi = mid;
+    }
+    const span = Math.max(1e-5, frames[hi].t - frames[lo].t);
+    alpha = (tSec - frames[lo].t) / span;
   }
 
   const f0 = frames[lo];
   const f1 = frames[hi];
-  const span = Math.max(1e-5, f1.t - f0.t);
-  const alpha = (tSec - f0.t) / span;
+  const fPrev = lo > 0 ? frames[lo - 1] : null;
 
-  return {
-    t: tSec,
+  const frame: GhostFrame = {
+    t: Math.max(frames[0].t, Math.min(frames[n - 1].t, tSec)),
     x: f0.x + (f1.x - f0.x) * alpha,
     y: f0.y + (f1.y - f0.y) * alpha,
     z: f0.z + (f1.z - f0.z) * alpha,
@@ -342,5 +481,59 @@ export function sampleGhostAtTime(
     roll: f0.roll + (f1.roll - f0.roll) * alpha,
     steerAngle: f0.steerAngle + (f1.steerAngle - f0.steerAngle) * alpha,
     frenzyMode: alpha < 0.5 ? f0.frenzyMode : f1.frenzyMode,
+  };
+
+  const dtSeg = Math.max(1e-4, f1.t - f0.t);
+  const vx = n > 1 && f1.t > f0.t ? (f1.x - f0.x) / dtSeg : 0;
+  const vz = n > 1 && f1.t > f0.t ? (f1.z - f0.z) / dtSeg : 0;
+  const speed = Math.hypot(vx, vz);
+
+  const fx = -Math.sin(frame.yaw);
+  const fz = -Math.cos(frame.yaw);
+  const rx = Math.cos(frame.yaw);
+  const rz = -Math.sin(frame.yaw);
+  const forwardSpeed = vx * fx + vz * fz;
+  const backwardSpeed = Math.max(0, -forwardSpeed);
+  const lateralSpeed = vx * rx + vz * rz;
+  const drifting = Math.abs(lateralSpeed) > 6.0 && speed > 10;
+
+  const nearestFrame = alpha < 0.5 ? f0 : f1;
+  const recordedMask =
+    typeof nearestFrame.keys === 'number' &&
+    Number.isInteger(nearestFrame.keys) &&
+    nearestFrame.keys >= 0 &&
+    nearestFrame.keys <= 31
+      ? nearestFrame.keys
+      : typeof f0.keys === 'number' &&
+          Number.isInteger(f0.keys) &&
+          f0.keys >= 0 &&
+          f0.keys <= 31
+        ? f0.keys
+        : null;
+
+  const input =
+    recordedMask !== null
+      ? decodeControlInput(recordedMask)
+      : inferGhostInputFromKinematics(
+          fPrev,
+          f0,
+          f1,
+          forwardSpeed,
+          lateralSpeed
+        );
+
+  if (recordedMask !== null) {
+    frame.keys = recordedMask;
+  }
+
+  return {
+    frame,
+    speed,
+    forwardSpeed,
+    backwardSpeed,
+    lateralSpeed,
+    drifting,
+    input,
+    inputSource: recordedMask !== null ? 'recorded' : 'inferred',
   };
 }

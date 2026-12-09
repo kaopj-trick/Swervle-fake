@@ -13,6 +13,8 @@ import {
   sanitizeHexColor,
   sanitizeSeedForFirestore,
   selectLeaderboardGhostEntries,
+  splitGhostFramesAndInputMasks,
+  validateRaceGhostInputsPayload,
   validateRaceGhostPayload,
   validateRaceTimePayload,
   validateUserProfilePayload,
@@ -212,11 +214,13 @@ test('prepareGhostFramesForFirestore downsamples cleanly while preserving endpoi
     roll: 0,
     steerAngle: 0.05,
     frenzyMode: i > 750,
+    keys: i % 32,
   }));
 
   const prepared = prepareGhostFramesForFirestore(frames, 300);
   assert.equal(prepared.length, 300);
   assert.equal(prepared[0].t, 0);
+  assert.equal(prepared[0].keys, 0);
   assert.equal(prepared[prepared.length - 1].t, frames[frames.length - 1].t);
   assert.equal(prepared[0].y, 1.23);
 
@@ -491,5 +495,73 @@ test('isLocalPbGhostValid invalidates deleted PB ghosts when synced to cloud', (
       leaderboardSynced: true,
     }),
     false
+  );
+});
+
+test('splitGhostFramesAndInputMasks isolates input bitmasks from pose frames and validates payloads', () => {
+  const withInputs: GhostFrame[] = [
+    {
+      t: 0,
+      x: 1,
+      y: 2,
+      z: 3,
+      yaw: 0.1,
+      pitch: 0,
+      roll: 0,
+      steerAngle: 0.05,
+      frenzyMode: false,
+      keys: 9,
+    },
+    {
+      t: 0.05,
+      x: 2,
+      y: 2,
+      z: 3,
+      yaw: 0.2,
+      pitch: 0,
+      roll: 0,
+      steerAngle: -0.1,
+      frenzyMode: true,
+      keys: 22,
+    },
+  ];
+  const split = splitGhostFramesAndInputMasks(withInputs);
+  assert.deepEqual(split.keyMasks, [9, 22]);
+  assert.equal('keys' in split.poseFrames[0], false);
+  assert.equal('keys' in split.poseFrames[1], false);
+
+  const legacyWithoutInputs: GhostFrame[] = split.poseFrames;
+  const legacySplit = splitGhostFramesAndInputMasks(legacyWithoutInputs);
+  assert.equal(legacySplit.keyMasks, null);
+
+  assert.equal(
+    validateRaceGhostInputsPayload({
+      runId: 'run_abc',
+      playerUid: 'uid_alice',
+      seed: 'DAILY-2026-12-09',
+      keyMasks: [9, 22],
+      isPublic: true,
+    }),
+    null
+  );
+  assert.notEqual(
+    validateRaceGhostInputsPayload({
+      runId: 'run_abc',
+      playerUid: 'uid_alice',
+      seed: 'DAILY-2026-12-09',
+      keyMasks: [9, 32],
+      isPublic: true,
+    }),
+    null
+  );
+  assert.notEqual(
+    validateRaceGhostInputsPayload({
+      runId: 'run_abc',
+      playerUid: 'uid_alice',
+      seed: 'DAILY-2026-12-09',
+      keyMasks: [],
+      isPublic: true,
+    }),
+    null
   );
 });

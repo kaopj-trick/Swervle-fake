@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
+  validateRaceGhostInputsPayload,
   validateRaceGhostPayload,
   validateRaceTimePayload,
   validateUserProfilePayload,
@@ -20,6 +21,7 @@ test('firestore.rules enforces default-deny safety net, Eight Pillars, admin, ba
   assert.ok(rulesText.includes('isValidPlayerStats(incoming())'));
   assert.ok(rulesText.includes('isValidRaceTimeEntry(incoming())'));
   assert.ok(rulesText.includes('isValidRaceGhost(incoming())'));
+  assert.ok(rulesText.includes('isValidRaceGhostInputs(incoming())'));
   assert.ok(rulesText.includes('isCallerNotBanned()'));
   assert.ok(rulesText.includes('allow list: if false;'));
   assert.ok(rulesText.includes('allow list: if existing().isPublic == true;'));
@@ -130,4 +132,84 @@ test('Dirty Dozen payload constraints reject spoofing, shadow fields, negative t
     }),
     null
   );
+
+  // Invalid GhostFrame.keys bitmask rejected
+  assert.notEqual(
+    validateRaceGhostPayload({
+      runId: 'run_1',
+      playerUid: 'uid1',
+      playerName: 'Driver',
+      carColor: '#EF4444',
+      seed: 'DAILY-2026-12-02',
+      timeMs: 14000,
+      frames: [
+        {
+          t: 0,
+          x: 0,
+          y: 0,
+          z: 0,
+          yaw: 0,
+          pitch: 0,
+          roll: 0,
+          steerAngle: 0,
+          frenzyMode: false,
+          keys: 99,
+        },
+      ],
+      isPublic: true,
+    }),
+    null
+  );
+
+  // Valid GhostFrame.keys bitmask accepted
+  assert.equal(
+    validateRaceGhostPayload({
+      runId: 'run_1',
+      playerUid: 'uid1',
+      playerName: 'Driver',
+      carColor: '#EF4444',
+      seed: 'DAILY-2026-12-02',
+      timeMs: 14000,
+      frames: [
+        {
+          t: 0,
+          x: 0,
+          y: 0,
+          z: 0,
+          yaw: 0,
+          pitch: 0,
+          roll: 0,
+          steerAngle: 0,
+          frenzyMode: false,
+          keys: 5,
+        },
+      ],
+      isPublic: true,
+    }),
+    null
+  );
+  assert.ok(rulesText.includes('frame.keys >= 0 && frame.keys <= 31'));
+
+  // Lazy-loaded raceGhostInputs payload checks
+  assert.notEqual(
+    validateRaceGhostInputsPayload({
+      runId: 'run_1',
+      playerUid: 'uid1',
+      seed: 'DAILY-2026-12-09',
+      keyMasks: [40],
+      isPublic: true,
+    }),
+    null
+  );
+  assert.equal(
+    validateRaceGhostInputsPayload({
+      runId: 'run_1',
+      playerUid: 'uid1',
+      seed: 'DAILY-2026-12-09',
+      keyMasks: [0, 1, 5],
+      isPublic: true,
+    }),
+    null
+  );
+  assert.ok(rulesText.includes('data.keyMasks[0] >= 0'));
 });

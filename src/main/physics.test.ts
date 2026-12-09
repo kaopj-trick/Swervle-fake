@@ -11,8 +11,11 @@ import {
   COUNTDOWN_CONSTANTS,
   createCountdownState,
   createRaceSession,
+  decodeControlInput,
+  encodeControlInput,
   recoverToCheckpoint,
   sampleGhostAtTime,
+  sampleGhostReplay,
   stepCountdown,
   updateRaceSession,
 } from './raceSession';
@@ -807,6 +810,124 @@ test('Acceleration is 1.5x slower and flat driving unlocks pitch/roll orientatio
   }
   assert.ok(brakeCar.pitch < -0.05, `Braking should dive nose down (< -0.05), got ${brakeCar.pitch}`);
 });
+
+test('Ghost input bitmask encoding, session recording, and replay sampling (recorded & inferred)', () => {
+  const combos: ControlInput[] = [
+    { throttle: false, reverse: false, left: false, right: false, handbrake: false },
+    { throttle: true, reverse: false, left: true, right: false, handbrake: false },
+    { throttle: false, reverse: true, left: false, right: true, handbrake: true },
+    { throttle: true, reverse: true, left: true, right: true, handbrake: true },
+  ];
+  for (const inp of combos) {
+    const mask = encodeControlInput(inp);
+    assert.ok(mask >= 0 && mask <= 31);
+    assert.deepEqual(decodeControlInput(mask), inp);
+  }
+
+  // Record a few session ticks with W + A + Space held
+  const track = generateTrack('UNIT-TEST-REPLAY', 'seeded');
+  const session = createRaceSession(track);
+  let prev = createInitialVehicleState(track);
+  const activeInput: ControlInput = {
+    throttle: true,
+    reverse: false,
+    left: true,
+    right: false,
+    handbrake: true,
+  };
+  for (let i = 0; i < 6; i++) {
+    const next = stepVehiclePhysics(
+      prev,
+      activeInput,
+      track,
+      PHYSICS_CONSTANTS.FIXED_DT
+    );
+    updateRaceSession(session, track, prev, next, PHYSICS_CONSTANTS.FIXED_DT, activeInput);
+    prev = next;
+  }
+  assert.ok(session.recordedFrames.length >= 1);
+  assert.equal(session.recordedFrames[0].keys, encodeControlInput(activeInput));
+
+  const recordedSample = sampleGhostReplay(
+    {
+      seed: track.seed,
+      timeMs: 1000,
+      carColor: '#EF4444',
+      createdAt: '2026-12-08T00:00:00.000Z',
+      frames: [
+        {
+          t: 0,
+          x: 0,
+          y: 0,
+          z: 0,
+          yaw: 0,
+          pitch: 0,
+          roll: 0,
+          steerAngle: -0.4,
+          frenzyMode: false,
+          keys: encodeControlInput(activeInput),
+        },
+        {
+          t: 0.5,
+          x: 0,
+          y: 0,
+          z: -10,
+          yaw: 0.2,
+          pitch: 0,
+          roll: 0,
+          steerAngle: -0.4,
+          frenzyMode: false,
+          keys: encodeControlInput(activeInput),
+        },
+      ],
+    },
+    0.2
+  );
+  assert.ok(recordedSample !== null);
+  assert.equal(recordedSample.inputSource, 'recorded');
+  assert.deepEqual(recordedSample.input, activeInput);
+
+  // Legacy ghost without recorded keys falls back cleanly to kinematic inference
+  const legacySample = sampleGhostReplay(
+    {
+      seed: track.seed,
+      timeMs: 1000,
+      carColor: '#06B6D4',
+      createdAt: '2026-12-08T00:00:00.000Z',
+      frames: [
+        {
+          t: 0,
+          x: 0,
+          y: 0,
+          z: 0,
+          yaw: 0,
+          pitch: 0,
+          roll: 0,
+          steerAngle: 0.35,
+          frenzyMode: false,
+        },
+        {
+          t: 0.5,
+          x: 0,
+          y: 0,
+          z: 20,
+          yaw: 0,
+          pitch: 0,
+          roll: 0,
+          steerAngle: 0.35,
+          frenzyMode: true,
+        },
+      ],
+    },
+    0.25
+  );
+  assert.ok(legacySample !== null);
+  assert.equal(legacySample.inputSource, 'inferred');
+  assert.equal(legacySample.input.reverse, true);
+  assert.equal(legacySample.input.right, true);
+  assert.equal(legacySample.input.left, false);
+});
+
 
 
 

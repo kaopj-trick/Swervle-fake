@@ -230,6 +230,9 @@ export function validateGhostJson(raw: string): GhostRecording | null {
         timeMs: parsed.timeMs,
         carColor: typeof parsed.carColor === 'string' ? parsed.carColor : '#06B6D4',
         createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : new Date().toISOString(),
+        ...(typeof parsed.label === 'string' && parsed.label.trim()
+          ? { label: parsed.label.trim().slice(0, 32) }
+          : {}),
         frames: parsed.frames,
       };
     }
